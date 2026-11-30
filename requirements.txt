@@ -1,0 +1,11 @@
+opencv-python
+numpy
+scipy
+PySide6
+zxing-cpp
+ultralytics
+torch
+torchvision
+cadquery-ocp
+asyncua
+harvesters
