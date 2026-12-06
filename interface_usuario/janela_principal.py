@@ -163,7 +163,7 @@ class MainWindow(
     """
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Visão por computador")
+        self.setWindowTitle("Lince")
 
         # Histórico de todas as mensagens da barra de estado.
         self._status_history: list[str] = []
@@ -1008,9 +1008,9 @@ def main():
     if sys.platform == "win32":
         # Faz a barra de tarefas mostrar o ícone do programa e não o do Python.
         import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Tese.VisaoInspecao")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Tese.Lince")
     app = QApplication(sys.argv)
-    app.setApplicationName("Visão por computador")
+    app.setApplicationName("Lince")
     from pathlib import Path
     from PySide6.QtGui import QIcon
     app.setWindowIcon(QIcon(str(Path(__file__).parent / "outros" / "tema" / "icone.ico")))
