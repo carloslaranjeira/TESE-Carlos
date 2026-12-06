@@ -1005,8 +1005,15 @@ def _window_settings() -> QSettings:
 
 def main():
     """Arranca a aplicação e mostra a janela principal."""
+    if sys.platform == "win32":
+        # Faz a barra de tarefas mostrar o ícone do programa e não o do Python.
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Tese.VisaoInspecao")
     app = QApplication(sys.argv)
     app.setApplicationName("Visão por computador")
+    from pathlib import Path
+    from PySide6.QtGui import QIcon
+    app.setWindowIcon(QIcon(str(Path(__file__).parent / "outros" / "tema" / "icone.ico")))
     apply_theme(app)
     window = MainWindow()
     if not window.restore_window_geometry():
