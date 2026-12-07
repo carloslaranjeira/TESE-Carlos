@@ -273,8 +273,13 @@ class ImageRefreshMixin:
                 if image_var == shown_var
             )
         # Geometria escrita no programa (distâncias, ângulos, interseções).
+        # Com várias imagens, cada desenho só aparece na imagem onde foi
+        # calculado (a que o programa estava a usar nessa linha).
         if executed:
-            overlays.extend(self.__dict__.get("script_geometry_overlays") or [])
+            overlays.extend(
+                overlay for overlay in self.__dict__.get("script_geometry_overlays") or []
+                if not overlay.image or not self.multi_image() or drawn_here(overlay.image)
+            )
         # A aba Geometria só atualiza a lista dos contornos medidos (sem
         # nada na imagem: os números das arestas estão na lista e no
         # dev_display_contornos).

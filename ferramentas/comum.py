@@ -41,6 +41,9 @@ class Overlay:
     axes: tuple[float, float] = (0.0, 0.0)
     angle: float = 0.0
     width: int = 2
+    # Imagem do programa onde foi calculado (Image1, Image2...; com várias
+    # imagens só aparece nessa). Vazio = aparece em qualquer imagem.
+    image: str = ""
 
 
 @dataclass

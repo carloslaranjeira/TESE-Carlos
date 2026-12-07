@@ -5128,18 +5128,45 @@ def _write_marked_image_operation(window, values: list) -> dict:
 
 def _script_image(window, name: str):
     """Imagem com esse nome no código; se for um resultado do programa
-    gerado (ex.: ImageGauss), o resultado da imagem dessa ferramenta."""
+    gerado (ex.: ImageGauss), o resultado da imagem dessa ferramenta.
+    Fica a ser a imagem em que o programa está a trabalhar (ver
+    _note_current_image)."""
     images = window.__dict__.get("script_images") or {}
     if name in images:
+        _note_current_image(window, name, images[name])
         return images[name]
     named = window.named_images()
     if name in named:
+        _note_current_image(window, name, named[name])
         return named[name]
     results = window.__dict__.get("image_results") or {}
     fallback = results.get(window.tool_image("inspecao"))
     if fallback is None:
         raise ValueError(f"A imagem {name} não está definida.")
     return fallback
+
+
+def _note_current_image(window, name: str, frame) -> None:
+    """Imagem aberta (Image1, Image2...) em que o programa está a trabalhar:
+    a que um operador acabou de usar, mesmo por outro nome (Image :=
+    Lista[i]). Os desenhos da Geometria e do Caliper ficam nessa imagem.
+    Uma imagem processada (ex.: ImageGauss) mantém a imagem anterior."""
+    named = window.named_images()
+    if name in named and named[name] is frame:
+        window.script_current_image = name
+        return
+    for variable, source in named.items():
+        if source is frame:
+            window.script_current_image = variable
+            return
+
+
+def _tag_new_overlays(window, before: set[int]) -> None:
+    """Marca os desenhos novos da Geometria/Caliper com a imagem atual."""
+    image = window.__dict__.get("script_current_image") or ""
+    for overlay in window.__dict__.get("script_geometry_overlays") or []:
+        if id(overlay) not in before:
+            overlay.image = image
 
 
 def _image_name_of(window, frame) -> str | None:
@@ -6634,6 +6661,7 @@ def iter_user_script(window, lines: list[tuple[int, str]], continuous: bool = Fa
     window.script_centroid_pose = None
     reset_checks(window)
     window.script_geometry_overlays = []
+    window.script_current_image = ""
     window.script_caliper_results = []
     window.script_shape_overlays = []
     # Caixas das inspeções e dos códigos: só as deste Run (sem isto, as de
@@ -6708,12 +6736,16 @@ def iter_user_script(window, lines: list[tuple[int, str]], continuous: bool = Fa
             return _write_image_operation(window, values)
         if name == "write_marked_image":
             return _write_marked_image_operation(window, values)
-        if name in GEOMETRY_COMMANDS:
-            return geometry_operation(window, name, values)
-        if name in CALIPER_COMMANDS:
-            return caliper_operation(
-                window, name, values, lambda image: _script_image(window, image)
-            )
+        if name in GEOMETRY_COMMANDS or name in CALIPER_COMMANDS:
+            before = {id(o) for o in window.__dict__.get("script_geometry_overlays") or []}
+            if name in GEOMETRY_COMMANDS:
+                result = geometry_operation(window, name, values)
+            else:
+                result = caliper_operation(
+                    window, name, values, lambda image: _script_image(window, image)
+                )
+            _tag_new_overlays(window, before)
+            return result
         if name in _OPC_UA_COMMANDS:
             return _opc_ua_operation(window, name, values)
         if name in _TCP_COMMANDS:

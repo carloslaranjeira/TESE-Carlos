@@ -613,6 +613,7 @@ class ProgramExecutionMixin:
         self.script_check_group = ""
         self._anomaly_scores = {}
         self.script_geometry_overlays = []
+        self.script_current_image = ""
         self.script_caliper_results = []
         self.script_clear = None
         self.script_models = {}
