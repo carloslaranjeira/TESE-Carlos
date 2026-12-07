@@ -144,7 +144,11 @@ class ProgramEditingMixin:
         # não a tem; com ela, uma linha escrita à mão podia ser tomada por
         # uma edição da sugestão e perder-se ao escondê-la).
         restoring = self.__dict__.get("_restoring_program", False)
-        shown = None if restoring or key in self._dismissed_suggestions else key
+        # Na vista «Procurar» não há separador aberto: sem sugestão (o
+        # separador selecionado por baixo não é o que o utilizador vê).
+        searching = self.tools_window.view() == "search"
+        shown = (None if restoring or searching or key in self._dismissed_suggestions
+                 else key)
         view = self.program_view
         before = set(view.ordered_keys()) if view.source_lines() else None
         view.set_program(build_program(self, shown))

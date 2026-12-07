@@ -161,7 +161,6 @@ class ToolsWindow(QWidget):
             button.setCheckable(True)
             button.setToolTip(tip)
             button.setToolButtonStyle(Qt.ToolButtonTextOnly)
-        self.btn_tabs.setChecked(True)
         group = QButtonGroup(self)
         group.setExclusive(True)
         group.addButton(self.btn_tabs)
@@ -228,7 +227,8 @@ class ToolsWindow(QWidget):
         layout.addLayout(header)
         layout.addLayout(search_row)
         layout.addWidget(self.stack, 1)
-        self._show_search_widgets(False)
+        # Ao abrir o programa, a vista inicial é a «Procurar».
+        self.set_view("search")
         # Cada ferramenta desliza se não couber na janela. Uma ferramenta
         # dentro de outra página (ex.: Medições › Medição) nunca fica com
         # menos de 160 px: antes disso desliza a página de fora.

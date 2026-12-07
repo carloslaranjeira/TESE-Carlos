@@ -664,6 +664,8 @@ class MainWindow(
         self._program_key: str | None = None
         self._dismissed_suggestions: set[str] = set()
         self.program_view.suggestion_dismissed.connect(self._dismiss_suggestion)
+        # Separadores ↔ Procurar: a sugestão aparece ou sai.
+        self.tools_window.view_changed.connect(lambda *_: self._update_program())
         for widget in (
             self.tabs,
             self.tools_window,
