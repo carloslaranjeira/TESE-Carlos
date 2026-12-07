@@ -5,6 +5,7 @@ from interface_usuario.outros.janela_programacao.programa import (
     _PLACEABLE_KEYS as PLACEABLE_KEYS,
     apply_program_edits,
     build_program,
+    item_token,
     INSPECTION_OWNER_PREFIX,
     READ_IMAGE_PREFIX,
     selected_tool_key,
@@ -198,11 +199,38 @@ class ProgramEditingMixin:
         if not new:
             return
         last = view.move_tokens_to(new, line)
-        if last is None:
-            return
-        # A próxima ativação vem a seguir a esta.
-        view.set_insert_line(last)
-        self._apply_live_program_edits()
+        if last is not None:
+            # A próxima ativação vem a seguir a esta.
+            view.set_insert_line(last)
+        moved = self._order_geometry()
+        if last is not None or moved:
+            self._apply_live_program_edits()
+
+    def _order_geometry(self) -> bool:
+        """Um elemento da Geometria tem de vir antes das medições que o usam
+        (ex.: Elementos ativados depois das Medições): se está depois da
+        primeira, passa para antes dela."""
+        view = self.program_view
+        geometry = self.measurement_panel.page_geometry
+        lines = {}
+        for measure in geometry.measures:
+            token = item_token(measure)
+            index = view.token_line(token) if token is not None else None
+            if index is None:
+                continue
+            for ref in measure.refs:
+                lines[ref] = min(lines.get(ref, index), index)
+        late, first = [], None
+        for element in geometry.elements:
+            token = item_token(element)
+            index = view.token_line(token) if token is not None else None
+            use = lines.get(element.name)
+            if index is not None and use is not None and index > use:
+                late.append(token)
+                first = use if first is None else min(first, use)
+        if late and first > 0:
+            return view.move_tokens_to(late, first - 1) is not None
+        return False
 
     def _edit_program_tool(self, key: str):
         """Abre os controlos da ferramenta selecionada no código."""
@@ -330,7 +358,7 @@ class ProgramEditingMixin:
             self.measurement_panel.page_measure.chk_enable.setChecked(False)
             return
         if key == "geometria":
-            self.measurement_panel.page_geometry.chk_enable.setChecked(False)
+            self.measurement_panel.page_geometry.disable()
             return
         if key == "caliper":
             self.measurement_panel.page_caliper.chk_enable.setChecked(False)

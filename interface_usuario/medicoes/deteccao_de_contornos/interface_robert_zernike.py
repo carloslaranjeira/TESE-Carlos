@@ -25,4 +25,5 @@ class _ZernikePage(_ToolPage):
         self.form.addRow("Limiar τ_R do Roberts:", self.spin_roberts_threshold)
         self.form.addRow("Limiar δ de l (|l| ≤ δ):", self.spin_delta)
         self.watch(self.spin_roberts_threshold, self.spin_delta)
+        self.add_scope()
         self.finish()

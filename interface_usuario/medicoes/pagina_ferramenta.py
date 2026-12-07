@@ -67,6 +67,19 @@ class _ToolPage(QWidget):
         self.lbl_status = _wrapped_label("Desativado.", muted=True)
         self._layout.addWidget(self.lbl_status)
 
+    def add_scope(self):
+        """Acrescenta a «Área de processamento» da página (imagem completa
+        ou dentro da ROI): é de cada ferramenta, não da aba."""
+        self.cmb_scope = QComboBox()
+        self.cmb_scope.addItems(["Imagem completa", "Dentro da ROI"])
+        self.form.addRow("Área de processamento:", self.cmb_scope)
+        self.watch(self.cmb_scope)
+
+    def uses_roi(self) -> bool:
+        """True se a ferramenta processa só dentro da ROI."""
+        combo = getattr(self, "cmb_scope", None)
+        return combo is not None and combo.currentIndex() == 1
+
     def finish(self):
         """Junta o espaço elástico no fim da página."""
         self._layout.addStretch()

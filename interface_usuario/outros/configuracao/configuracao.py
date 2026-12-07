@@ -553,6 +553,22 @@ class ConfigurationMixin:
             # os controlos antigos já não existem e, se o ficheiro não tiver
             # os novos, ficam com os valores atuais.
             current_names = set(capture_widget_settings(self))
+            # A «Área de processamento» era uma só para a aba; agora é de
+            # cada detetor: o valor antigo passa para os dois.
+            # A Geometria tinha um só «Ativar»; agora os Elementos e as
+            # Medições têm cada um o seu: o valor antigo passa para os dois.
+            old_geometry = widgets.get("measurement_panel.page_geometry.chk_enable")
+            if isinstance(old_geometry, dict):
+                for check in ("chk_elements", "chk_measures"):
+                    widgets.setdefault(
+                        f"measurement_panel.page_geometry.{check}", dict(old_geometry)
+                    )
+            old_scope = widgets.get("measurement_panel.cmb_measurement_scope")
+            if isinstance(old_scope, dict):
+                for page in ("page_steger", "page_zernike"):
+                    widgets.setdefault(
+                        f"measurement_panel.{page}.cmb_scope", dict(old_scope)
+                    )
             widgets = {
                 name: value
                 for name, value in widgets.items()
@@ -564,7 +580,6 @@ class ConfigurationMixin:
                 for name in current_names
                 if name.startswith("measurement_panel.")
                 and name not in widgets
-                and name != "measurement_panel.chk_measurement_enabled"
             }
             new_controls = {
                 "roi_panel.cmb_behavior": (self.roi_panel.cmb_behavior, 0),
@@ -635,7 +650,6 @@ class ConfigurationMixin:
                 optional_missing={
                     *camera_choices,
                     *missing_filter_names,
-                    "measurement_panel.chk_measurement_enabled",
                     *new_controls,
                     *missing_measurement_names,
                 },
@@ -650,13 +664,6 @@ class ConfigurationMixin:
                 for name, control_default in filter_enable_defaults.items()
                 if name in missing_filter_names
             )
-            if (
-                "measurement_panel.chk_measurement_enabled"
-                not in data["widgets"]
-            ):
-                updates.append(
-                    (self.measurement_panel.chk_measurement_enabled, False)
-                )
             roi_configuration = self.canvas.validate_roi_configuration(
                 data["roi"]
             )

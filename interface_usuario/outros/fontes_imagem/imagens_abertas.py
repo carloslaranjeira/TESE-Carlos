@@ -208,7 +208,7 @@ class OpenImagesMixin:
         if key == "blobs":
             return self.blob_panel.is_enabled()
         if key == "medicao":
-            return self.measurement_panel.chk_measurement_enabled.isChecked()
+            return self.measurement_panel.any_tool_enabled()
         if key == "codigos":
             return self.chk_codes_enabled.isChecked()
         if key == "inspecao":

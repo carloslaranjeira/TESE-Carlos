@@ -110,21 +110,11 @@ class MeasurementPanel(QWidget):
             "Usa a imagem da aba «Tratamento de imagem»; as operações da "
             "aba «Operações com a imagem» não são aplicadas.",
         )
-        self.chk_measurement_enabled = enable_checkbox("Ativar aba de medições")
-        header.addWidget(self.chk_measurement_enabled)
-        self.chk_measurement_enabled.toggled.connect(self._emit_changed)
-        self.chk_measurement_enabled.toggled.connect(
-            lambda *_: self.page_geometry.refresh_calipers())
-        scope_form = add_group(header, "Parâmetros")
-        self.cmb_measurement_scope = QComboBox()
-        self.cmb_measurement_scope.addItems(["Imagem completa", "ROI"])
-        self.cmb_measurement_scope.currentIndexChanged.connect(
-            self._emit_changed
-        )
-        scope_form.addRow("Área de processamento:", self.cmb_measurement_scope)
+        # A área de processamento (imagem completa / ROI) é de cada
+        # detetor (página Canny-Steger ou Roberts-Zernike), não da aba.
         self.lbl_pipeline = _wrapped_label("")
         self.lbl_pipeline.setStyleSheet("font-weight: 600;")
-        scope_form.addRow(self.lbl_pipeline)
+        header.addWidget(self.lbl_pipeline)
 
         self.page_steger = _StegerPage()
         self.page_zernike = _ZernikePage()
@@ -180,7 +170,7 @@ class MeasurementPanel(QWidget):
         # As Tolerâncias (verificações OK/NOK) ficam na aba principal
         # «Verificação» (posta pela janela principal): usam as medidas desta
         # aba ou de outras (blobs, centroide, código, shape matching), por isso
-        # não dependem de «Ativar aba». A página continua a ser criada aqui
+        # não dependem das ferramentas desta aba. A página continua a ser criada aqui
         # (page_tolerances) para manter as ligações e as configurações gravadas.
         self.page_geometry.changed.connect(self._emit_changed)
         self.page_caliper.changed.connect(self._emit_changed)
@@ -211,10 +201,18 @@ class MeasurementPanel(QWidget):
         """Emite `changed` (os parâmetros da aba mudaram)."""
         self.changed.emit()
 
+    def any_tool_enabled(self) -> bool:
+        """True se alguma ferramenta da aba (deteção, ajuste, medição,
+        caliper, geometria) está ativa."""
+        return any(page.is_enabled() for page in (
+            *self._detectors, *self._fitters, self.page_measure,
+            self.page_caliper, self.page_geometry,
+        ))
+
     def _caliper_modes(self) -> dict | None:
         """Calipers que estão no programa: {nome: CaliperTool}."""
         caliper = self.page_caliper
-        if not (self.chk_measurement_enabled.isChecked() and caliper.is_enabled()):
+        if not caliper.is_enabled():
             return None
         return {tool.name: tool for tool in caliper.tools}
 
@@ -336,7 +334,7 @@ class MeasurementPanel(QWidget):
             # A aba só escreve o código: sem linhas de medição executadas
             # (Run) não se mede nada.
             self._set_idle_status(
-                "Ativa a aba de medições para escrever o código e faz Run."
+                "Ativa uma ferramenta de medição para escrever o código e faz Run."
             )
             return output, []
 
@@ -344,7 +342,7 @@ class MeasurementPanel(QWidget):
         # ROI_A, ...)); a ROI e a máscara chegam já dessa ROI.
         use_roi = (
             pipeline.get("roi") is not None if pipeline is not None
-            else self.cmb_measurement_scope.currentIndex() == 1
+            else (self._active_detector() or self.page_steger).uses_roi()
         )
         offset_x = offset_y = 0
         working = image
@@ -1164,7 +1162,7 @@ class MeasurementMixin:
         if not calls:
             return False
         panel = self.measurement_panel.page_geometry
-        generated = panel.code_lines() if panel.is_enabled() else []
+        generated = panel.code_lines(active=True)
         for line in generated:
             if line in calls:
                 calls.remove(line)

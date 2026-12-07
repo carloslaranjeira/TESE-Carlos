@@ -26,4 +26,5 @@ class _StegerPage(_ToolPage):
             self.spin_fixture_radius,
         )
         self.watch(self.spin_fixture_radius)
+        self.add_scope()
         self.finish()

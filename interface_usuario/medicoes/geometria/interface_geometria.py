@@ -387,9 +387,8 @@ class GeometryPanel(QWidget):
         description.setWordWrap(True)
         description.setObjectName("panelDescription")
         layout.addWidget(description)
-        self.chk_enable = QCheckBox("Ativar geometria")
-        self.chk_enable.setObjectName("panelEnable")
-        layout.addWidget(self.chk_enable)
+        # Sem «Ativar» da aba: os Contornos medidos são só uma lista; os
+        # Elementos e as Medições têm cada um a sua ativação.
 
         # Subabas: Contornos medidos | Elementos | Medições
         ui.tabs = QTabWidget()
@@ -417,6 +416,9 @@ class GeometryPanel(QWidget):
         # --- elementos
         page = QWidget()
         group_layout = QVBoxLayout(page)
+        self.chk_elements = QCheckBox("Ativar elementos")
+        self.chk_elements.setObjectName("panelEnable")
+        group_layout.addWidget(self.chk_elements)
         ui.list_elements = QListWidget()
         group_layout.addWidget(ui.list_elements, 1)
         buttons = QHBoxLayout()
@@ -457,6 +459,9 @@ class GeometryPanel(QWidget):
         # --- medições
         page = QWidget()
         group_layout = QVBoxLayout(page)
+        self.chk_measures = QCheckBox("Ativar medições")
+        self.chk_measures.setObjectName("panelEnable")
+        group_layout.addWidget(self.chk_measures)
         ui.list_measures = QListWidget()
         group_layout.addWidget(ui.list_measures, 1)
         buttons = QHBoxLayout()
@@ -485,7 +490,8 @@ class GeometryPanel(QWidget):
         self.lbl_status.setWordWrap(True)
         layout.addWidget(self.lbl_status)
 
-        self.chk_enable.toggled.connect(self._emit_changed)
+        self.chk_elements.toggled.connect(self._emit_changed)
+        self.chk_measures.toggled.connect(self._emit_changed)
         ui.btn_add_element.clicked.connect(self._add_element)
         ui.btn_remove_element.clicked.connect(self._remove_element)
         ui.btn_add_measure.clicked.connect(self._add_measure)
@@ -508,8 +514,13 @@ class GeometryPanel(QWidget):
 
     # ---------- estado ----------
     def is_enabled(self) -> bool:
-        """True se a aba está ativa."""
-        return self.chk_enable.isChecked()
+        """True se os Elementos ou as Medições estão ativos."""
+        return self.chk_elements.isChecked() or self.chk_measures.isChecked()
+
+    def disable(self):
+        """Desativa os Elementos e as Medições."""
+        self.chk_elements.setChecked(False)
+        self.chk_measures.setChecked(False)
 
     def refresh_calipers(self, *_):
         """Os calipers mudaram (aba Caliper): atualiza a lista e o estado."""
@@ -958,11 +969,22 @@ class GeometryPanel(QWidget):
                 if element.name in problems:
                     break
             defined[element.name] = element
+        if not self.chk_elements.isChecked():
+            # Elementos desativados: não estão no programa; as medições só
+            # podem usar os elementos escritos à mão.
+            program = dict(self._program_elements())
+            off = {e.name for e in self.elements} - set(program)
+            defined = program
+        else:
+            off = set()
         for measure in self.measures:
             for index, expected in enumerate(OPERATIONS[measure.operation][1]):
                 ref = measure.refs[index] if index < len(measure.refs) else ""
                 if not ref:
                     problems[measure.name] = f"falta escolher o elemento {'AB'[index]}."
+                elif ref in off:
+                    problems[measure.name] = (
+                        f"{ref} está nos Elementos, que estão desativados.")
                 elif ref in problems:
                     problems[measure.name] = f"depende de {ref}, que está incompleto."
                 elif ref not in defined or not _accepts(expected, defined[ref]):
@@ -1004,16 +1026,25 @@ class GeometryPanel(QWidget):
             ui.tabs.setTabText(ui.tabs.indexOf(page), f"{title} ({count})" if count else title)
 
     # ---------- código ----------
-    def code_lines(self) -> list[str]:
-        """Linhas do programa (comentários «*» para o que está incompleto)."""
+    def code_lines(self, active: bool = False) -> list[str]:
+        """Linhas do programa (comentários «*» para o que está incompleto);
+        com `active`, só as dos Elementos/Medições ativos."""
         lines: list[str] = []
-        for item in self.items():
+        for item in (self.active_items() if active else self.items()):
             lines.extend(self.item_lines(item))
         return lines
 
     def items(self) -> list:
         """Elementos e medições, pela ordem do código."""
         return [*self.elements, *self.measures]
+
+    def active_items(self) -> list:
+        """Os itens que vão para o programa: os Elementos se «Ativar
+        elementos» e as Medições se «Ativar medições»."""
+        return [
+            *(self.elements if self.chk_elements.isChecked() else []),
+            *(self.measures if self.chk_measures.isChecked() else []),
+        ]
 
     def item_lines(self, item) -> list[str]:
         """Linhas de código de um elemento ou de uma medição."""

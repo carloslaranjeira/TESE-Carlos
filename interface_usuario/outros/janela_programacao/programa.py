@@ -737,6 +737,16 @@ class ProgramView(QPlainTextEdit):
         own = sum(1 for note in self._notes if note.anchor == target)
         return target, own + count
 
+    def token_line(self, token: str) -> int | None:
+        """Primeira linha (0 = primeira) do bloco da ferramenta `token`."""
+        for index, (kind, ref) in enumerate(self._meta):
+            if kind != "g":
+                continue
+            line_ = self._lines[ref]
+            if line_.key is not None and not line_.preview and _line_token(line_) == token:
+                return index
+        return None
+
     def move_tokens_to(self, tokens: list[str], line: int) -> int | None:
         """Põe as linhas das ferramentas `tokens` (acabadas de ativar) a seguir
         à linha `line` (0 = primeira), como se fossem cortadas e coladas à mão.
@@ -7626,11 +7636,10 @@ def _blobs(window):
 
 
 # ---------- medições ----------
-def _measurement_input(window, filtered_name: str) -> tuple[str, str]:
-    """Imagem de entrada da medição (a filtrada, sem as operações binárias)."""
-    panel = window.measurement_panel
-    note = _roi_note(window, panel.cmb_measurement_scope.currentIndex() == 1,
-                     key="medicao_det")
+def _measurement_input(window, filtered_name: str, page) -> tuple[str, str]:
+    """Imagem de entrada da medição (a filtrada, sem as operações binárias)
+    e a nota da ROI do detetor `page` (cada detetor tem a sua área)."""
+    note = _roi_note(window, page.uses_roi(), key="medicao_det")
     return filtered_name, note
 
 
@@ -7639,15 +7648,15 @@ def _detection(window, image_name):
     panel = window.measurement_panel
 
     def build(_cur):
-        _, note = _measurement_input(window, image_name)
-        roi = _roi_arg(window, panel.cmb_measurement_scope.currentIndex() == 1,
-                       key="medicao_det")
-        header = "* Medição: usa a imagem do tratamento (ignora as operações da imagem)"
-        if panel.page_zernike.is_enabled() or (
+        zernike = panel.page_zernike.is_enabled() or (
             not panel.page_steger.is_enabled()
             and panel.detection_tabs.currentIndex() == 1
-        ):
-            page = panel.page_zernike
+        )
+        page = panel.page_zernike if zernike else panel.page_steger
+        _, note = _measurement_input(window, image_name, page)
+        roi = _roi_arg(window, page.uses_roi(), key="medicao_det")
+        header = "* Medição: usa a imagem do tratamento (ignora as operações da imagem)"
+        if zernike:
             return [
                 header,
                 "* Deteção Roberts-Zernike (Xie et al., 2020)",
@@ -8222,7 +8231,6 @@ def build_program(window, selected: str | None = None) -> list[ProgramLine]:
     pending.append(("blobs", window.blob_panel.is_enabled(), _blobs(window)))
 
     measurement = window.measurement_panel
-    master = measurement.chk_measurement_enabled.isChecked()
     detector = (
         measurement.page_steger.is_enabled()
         or measurement.page_zernike.is_enabled()
@@ -8232,17 +8240,17 @@ def build_program(window, selected: str | None = None) -> list[ProgramLine]:
         or measurement.page_snakes.is_enabled()
     )
     pending.append((
-        "medicao_det", master and detector,
+        "medicao_det", detector,
         lambda cur: _detection(window, builder.filtered)(cur),
     ))
     pending.append((
         "medicao_ajuste",
-        master and detector and fitter,
+        detector and fitter,
         lambda cur: _fitting(window, builder.filtered)(cur),
     ))
     pending.append((
         "medicao",
-        master and detector and measurement.page_measure.is_enabled(),
+        detector and measurement.page_measure.is_enabled(),
         _least_squares(window),
     ))
 
@@ -8443,6 +8451,12 @@ _ITEM_NAMES: dict[str, dict[str, str]] = {}
 _ITEM_COUNTER = [0]
 
 
+def item_token(item) -> str | None:
+    """Ficha (no programa) de um item de uma aba (elemento, medição, ...)."""
+    known = _ITEM_OWNERS.get(id(item))
+    return known[1] if known is not None and known[0] is item else None
+
+
 def _item_owners(prefix: str, items: list) -> list[str]:
     """Ficha estável de cada item de uma aba: o mesmo objeto (ou, se a aba o
     recriou, o mesmo nome) fica com a mesma ficha, e com o seu sítio no
@@ -8507,12 +8521,11 @@ def _item_blocks(window) -> list[tuple]:
     (key, ativo, build, ficha, pré-visualização). Inativos: um só bloco
     (a pré-visualização da aba)."""
     measurement = window.measurement_panel
-    on = measurement.chk_measurement_enabled.isChecked()
     blocks: list[tuple] = []
 
     # Caliper: o get_image_size (comum) vai no primeiro bloco do programa.
     caliper = measurement.page_caliper
-    if on and caliper.is_enabled() and caliper.tools:
+    if caliper.is_enabled() and caliper.tools:
         image, rois = _caliper_image(window), _caliper_rois(window)
         shared = {"header": False}
 
@@ -8539,7 +8552,7 @@ def _item_blocks(window) -> list[tuple]:
         blocks.append(("caliper", False, _caliper(window)))
 
     geometry = measurement.page_geometry
-    if on and geometry.is_enabled() and geometry.items():
+    if geometry.active_items():
         shared_geo = {"header": False}
 
         def geometry_block(item):
@@ -8553,7 +8566,7 @@ def _item_blocks(window) -> list[tuple]:
                 return lines, None
             return build
 
-        items = geometry.items()
+        items = geometry.active_items()
         for item, token in zip(items, _item_owners("geometria_", items)):
             blocks.append(("geometria", True, geometry_block(item), token, False))
     else:
