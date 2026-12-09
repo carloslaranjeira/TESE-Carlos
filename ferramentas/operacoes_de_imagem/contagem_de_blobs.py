@@ -325,6 +325,13 @@ def fit_outlines(contours: list[np.ndarray], origin: tuple[int, int] = (0, 0)) -
 # Valores escolha nossa (sem equivalente no HALCON, onde o fecho é o
 # fit_line_contour_xld + intersection_lines feito à mão).
 CLOSURE_BOUNDARY = 3.0      # px: o fecho tem de ficar junto ao bordo da região
+# O contorno ajustado que fecha uma folga pode afastar-se do bordo da
+# região até isto (px): onde falta um canto arredondado, a interseção dos
+# dois lados (canto vivo) fica r·(√2 − 1) fora dele (≈ 8 px com r = 20 px),
+# e no canto o bordo da região (píxeis, threshold) afasta-se mais da aresta
+# do que nos lados. Apanha as interseções longe da região (ex.: um lado
+# inteiro em falta: > 100 px).
+CLOSURE_CORNER = 10.0
 # Diferença máxima entre a área do contorno ajustado e a da região do blob
 # (limitada pelo bordo dos píxeis) para o contorno ser o do blob.
 AREA_TOLERANCE = 0.35
@@ -423,6 +430,8 @@ def close_by_fit(pieces: list, boundary: np.ndarray):
     # O bordo da região está deslocado da aresta subpíxel (píxeis inteiros,
     # limiar do threshold): o desvio de referência é o dos pontos detetados.
     offset = float(np.median([signed(q) for q in points]))
+    outline = _densify(np.asarray(fit.outline, dtype=np.float64))
+    count = len(outline)
     for index, piece in enumerate(pieces):
         end, start = piece[-1], pieces[(index + 1) % len(pieces)][0]
         gap = float(np.linalg.norm(start - end))
@@ -432,7 +441,26 @@ def close_by_fit(pieces: list, boundary: np.ndarray):
             q = least_squares._project(nearest, q)      # reta ou arco ajustado
             if abs(signed(q) - offset) > CLOSURE_BOUNDARY:
                 return None
+        # O contorno ajustado que fecha a folga (do ponto mais perto do fim
+        # de um troço ao mais perto do início do seguinte, no sentido do
+        # contorno): as vizinhas podem cortar-se longe, fora da região, com
+        # a corda junto delas (ex.: falta um lado inteiro).
+        first = int(np.argmin(np.linalg.norm(outline - end, axis=1)))
+        last = int(np.argmin(np.linalg.norm(outline - start, axis=1)))
+        for k in range(first, first + (last - first) % count + 1):
+            if abs(signed(outline[k % count]) - offset) > CLOSURE_CORNER:
+                return None
     return fit
+
+
+def _densify(outline: np.ndarray, step: float = 1.0) -> np.ndarray:
+    """Pontos do contorno fechado `outline` a cada `step` px (as retas do
+    contorno ajustado só têm os vértices)."""
+    dense = []
+    for a, b in zip(outline, np.roll(outline, -1, axis=0)):
+        count = max(1, int(math.ceil(float(np.linalg.norm(b - a)) / step)))
+        dense.append(a + (b - a) * (np.arange(count) / count)[:, None])
+    return np.vstack(dense)
 
 
 def fit_blob_outlines(
@@ -443,7 +471,8 @@ def fit_blob_outlines(
     vários, ou um só aberto) são ajustados juntos e fechados pelo modelo
     (close_by_fit); se isso não der, cada troço aberto sozinho. Devolve
     (polígonos fechados com área/perímetro/centro, n.º do blob -> contornos
-    ajustados para desenhar: fechados ou, se não fecharem, abertos).
+    ajustados para desenhar: os fechados; os abertos só num blob que não
+    fechou).
     `fits`: se dado, fica com n.º do blob -> ajustes (ContourFit: retas,
     arcos, contorno), pela mesma ordem dos contornos desenhados."""
     fits = {} if fits is None else fits
@@ -463,11 +492,22 @@ def fit_blob_outlines(
                 fitted.append((index, fit))
         if len(boundary) >= 3:
             expected = _expected_area(boundary)
-            if not any(
-                fit.closed and abs(fit.area - expected) <= AREA_TOLERANCE * max(expected, 1.0)
-                for _, fit in fitted
-            ):
+
+            def blob_closed() -> bool:
+                return any(
+                    fit.closed and abs(fit.area - expected) <= AREA_TOLERANCE * max(expected, 1.0)
+                    for _, fit in fitted
+                )
+
+            if not blob_closed():
                 fitted = _close_blob(fitted, by_blob.get(blob.index, []), boundary)
+            if blob_closed():
+                # Fechado: ficam só os contornos fechados (select_contours_xld
+                # com 'closed' no HALCON). Os abertos que sobram são a outra
+                # aresta da parede ou repetições do bordo: não têm área e
+                # apareciam como retas soltas. Sem contorno fechado ficam,
+                # para se ver o que foi detetado.
+                fitted = [(index, fit) for index, fit in fitted if fit.closed]
         fits.setdefault(blob.index, []).extend(fit for _, fit in fitted)
     return blob_outlines_from_fits(blobs, fits)
 
@@ -486,13 +526,19 @@ def _close_blob(fitted: list, pieces: list, boundary: np.ndarray) -> list:
         # Os troços do bordo (e os repetidos ao lado) passam a um contorno;
         # os outros (furos) ficam como estavam.
         return [(-1, joint)] + [(i, fit) for i, fit in fitted if i not in near]
+    # Cada troço aberto sozinho: fica fechado só com a área do blob (um
+    # pedaço de arco fechado sozinho dá uma circunferência muito maior, que
+    # aparecia desenhada à volta do blob); senão fica aberto.
+    expected = _expected_area(boundary)
     result = []
     for index, fit in fitted:
         if not fit.closed:
             try:
-                fit = close_by_fit([pieces[index]], boundary) or fit
+                closed = close_by_fit([pieces[index]], boundary)
             except errors:
-                pass
+                closed = None
+            if closed is not None and abs(closed.area - expected) <= AREA_TOLERANCE * max(expected, 1.0):
+                fit = closed
         result.append((index, fit))
     return result
 

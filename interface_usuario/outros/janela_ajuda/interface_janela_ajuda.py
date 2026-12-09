@@ -443,7 +443,15 @@ Applications</i>, 3.8): o contorno é dividido em <b>retas e arcos</b> (desvio
 máximo de 1 px), cada troço é ajustado de forma robusta (σ pela mediana,
 1.ª iteração com pesos de Huber e as seguintes com os de Tukey, sem 3 pontos
 em cada ponta; circunferências pela distância geométrica) e os cantos são as <b>interseções</b> das primitivas vizinhas (o
-ponto de tangência quando uma reta encosta a um arco). As <b>arestas</b> são
+ponto de tangência quando uma reta encosta a um arco). Um troço é reta se
+nenhum dos seus pontos se afastar mais de 2 px da corda entre as pontas
+(critério de Ramer); senão é arco. Um <b>canto arredondado</b> entre dois
+lados (retas de 40 px ou mais) que a divisão deixou em «arco + reta curta»
+ou em retas curtas passa a <b>um só arco</b>, ajustado aos pontos do canto
+todo, se ficar mais perto deles do que os troços que substitui. Uma
+<b>falha</b> no contorno (pontos seguidos a mais de 3 px, ex.: um canto
+sem aresta) não entra em nenhuma reta nem arco: as primitivas dos dois
+lados cortam-se nela. As <b>arestas</b> são
 só os troços retos, numerados pela ordem do contorno; os arcos aparecem à
 parte (raio, ângulo, comprimento) e um furo redondo tem 0 arestas. A área e
 o perímetro são os da figura formada pelas retas e pelos arcos. Um contorno
@@ -1038,12 +1046,19 @@ FERRAMENTAS: dict[str, str] = {
         "pela ordem do bordo, como um contorno fechado, sem acrescentar pontos: "
         "um lado partido fica uma só reta com os pontos dos dois troços; um canto "
         "em falta (também arredondado) é a interseção das primitivas vizinhas; "
-        "num círculo, o arco ajustado passa a falha. Um troço repetido ao lado "
+        "num círculo, o arco ajustado passa a falha (a falha não entra em nenhuma reta "
+        "nem arco: os lados à volta cortam-se nela). Um troço repetido ao lado "
         "de outro mais longo (a aresta da parede) fica de fora. Aceite só se, em "
         "cada falha, o contorno ajustado (reta ou arco) seguir o bordo da região "
         "a ≤ 3 px (descontado o desvio que os pontos detetados já têm do bordo, "
-        "que depende do threshold); senão tenta-se cada troço sozinho e, se não "
-        "fechar, o blob fica sem área nem perímetro. Um contorno "
+        "que depende do threshold) e se o contorno ajustado que fecha a falha "
+        "(até ao vértice) não se afastar mais de 10 px do bordo (o canto vivo de um "
+        "canto arredondado em falta; não o vértice longe de um lado inteiro em "
+        "falta); senão tenta-se cada troço sozinho (fechado só se ficar com a área "
+        "do blob) e, se não "
+        "fechar, o blob fica sem área nem perímetro. Com o blob fechado, só os "
+        "contornos fechados ficam em FittedContours (os troços abertos que sobram, "
+        "ex.: a outra aresta da parede, apareciam como retas soltas). Um contorno "
         "que dá mais de uma volta (furo com a parede à vista: a ligação passa da "
         "aresta da abertura para a da face, em espiral) é ajustado como fechado: "
         "a 1.ª volta ou a última, a de menor erro quadrático médio.</p>"

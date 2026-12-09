@@ -44,17 +44,27 @@ em contornos ficam fora deste módulo):
       segmentos; repete-se até nada mudar;
    d) as partes que continuam retas são segmentadas outra vez com
       MaxLineDist2 e os segmentos novos juntam-se em arcos da mesma forma;
-   e) cada segmento tem pelo menos 6 pontos seguidos e 3 px.
+   e) cada segmento tem pelo menos 6 pontos seguidos e 3 px, exceto uma
+      falha (dois pontos seguidos a mais de CLOSED_DISTANCE: o fecho de um
+      contorno partido), que fica como segmento sem pontos — não entra em
+      nenhum arco nem é ajustada, e as vizinhas cortam-se nela (passo 3).
 2. **Ajuste robusto** de cada segmento: reta (``fit_line_contour_xld``,
    'tukey') e arco (``fit_circle_contour_xld``, 'geotukey'): mínimos
    quadrados ortogonais com pesos IRLS [MVAA 3.8.1]; a circunferência parte
    do ajuste algébrico e é refinada pela distância geométrica [Gander, Ahn].
    ``ClippingEndPoints`` pontos de cada ponta não entram no ajuste; um
    segmento que sem eles não tem pontos para a primitiva não é ajustado.
-   Um arco cuja flecha (distância máxima à sua corda) fica abaixo de
-   MaxLineDist2 é uma reta: é o critério do polígono [Ramer] aplicado ao
-   arco ajustado (os cantos arredondados pelo detetor, que só pesam na
-   decisão da segmentação, ficam de fora do ajuste robusto).
+   Um arco cujos pontos não se afastam da corda entre as pontas mais do
+   que MaxLineDist2 é uma reta: o critério do polígono [Ramer], o mesmo da
+   segmentação, nos pontos (não na flecha do arco ajustado, que num canto
+   curto sai achatado).
+2b. **Um arco por canto** (``_merge_corners``): entre dois lados (retas de
+   CORNER_SIDE_LENGTH px ou mais), as primitivas do canto passam a um só
+   arco, ajustado a todos os pontos delas [Gander, Ahn], se a distância
+   máxima dos pontos ao arco for menor do que a dos pontos aos segmentos
+   que substitui — o critério do ``segment_contours_xld`` [HALCON] aplicado
+   ao canto inteiro (a segmentação só junta dois segmentos de cada vez, e
+   os vértices de Ramer caem a meio da curva).
 3. **Vértices**: interseção das primitivas vizinhas (``intersection_lines``
    / ``intersection_line_circle`` / ``intersection_circles``), a mais
    próxima do ponto onde os segmentos se tocam. Sem interseção (retas
@@ -114,6 +124,10 @@ CLIPPING_END_POINTS = 3
 # ClippingFactor = 2,0, o típico do Tukey).
 ITERATIONS = 5
 CLIPPING_FACTOR = 2.0
+
+# Canto entre dois lados (passo 2b): um lado é uma reta com pelo menos
+# este comprimento (px); o que fica entre dois lados seguidos é o canto.
+CORNER_SIDE_LENGTH = 40.0
 
 # Distância máxima entre as pontas para o contorno ser fechado
 # (fit_circle_contour_xld: MaxClosureDist = 0,0).
@@ -474,7 +488,7 @@ class _Segment:
 
     a: int
     b: int
-    kind: str
+    kind: str                           # "line", "arc" ou "gap" (falha, _is_gap)
     distance: float
 
 
@@ -500,18 +514,33 @@ def _segment_ok(smooth: np.ndarray, a: int, b: int) -> bool:
             and float(np.linalg.norm(smooth[b] - smooth[a])) >= MIN_SEGMENT_LENGTH)
 
 
+def _is_gap(points: np.ndarray, a: int, b: int) -> bool:
+    """O segmento a..b passa por uma falha do contorno: dois pontos
+    seguidos, sem pontos detetados entre eles, mais afastados do que
+    CLOSED_DISTANCE (o fecho de um contorno partido, ex.: um canto sem
+    aresta)."""
+    if b - a < 1:
+        return False
+    steps = np.linalg.norm(np.diff(points[a: b + 1], axis=0), axis=1)
+    return float(steps.max()) > CLOSED_DISTANCE
+
+
 def _enforce_minimum(smooth: np.ndarray, vertices: list[int]) -> list[int]:
     """Tira vértices até todos os segmentos terem o tamanho mínimo. Entre os
     dois vértices de um segmento curto sai aquele cuja saída deixa o
     segmento junto mais perto da sua corda (o critério do Ramer). As pontas
-    (1.º e último vértice) ficam sempre."""
+    (1.º e último vértice) ficam sempre. Uma falha (_is_gap) fica: não é um
+    segmento do contorno mas o espaço entre dois, e tirá-la metia o salto
+    dentro de uma reta (o canto em falta ficava torto). Sem pontos, não é
+    ajustada (_fittable) e as vizinhas cortam-se nela (passo 3), como o
+    fit_line_contour_xld + intersection_lines do HALCON."""
     vertices = list(vertices)
     changed = True
     while changed and len(vertices) > 2:
         changed = False
         for k in range(len(vertices) - 1):
             a, b = vertices[k], vertices[k + 1]
-            if _segment_ok(smooth, a, b):
+            if _segment_ok(smooth, a, b) or _is_gap(smooth, a, b):
                 continue
             options = []
             if k > 0:                               # tirar a: junta com o anterior
@@ -527,44 +556,62 @@ def _enforce_minimum(smooth: np.ndarray, vertices: list[int]) -> list[int]:
     return vertices
 
 
+def _line_or_gap(points: np.ndarray, a: int, b: int) -> str:
+    """Tipo de um segmento do polígono: "gap" se só ficou por ser uma falha
+    (abaixo do tamanho mínimo, ver _enforce_minimum); "line" nos outros (um
+    lado partido ao meio continua uma reta, com os pontos dos dois lados)."""
+    return "gap" if not _segment_ok(points, a, b) and _is_gap(points, a, b) else "line"
+
+
 def _merge_arcs(smooth: np.ndarray, segments: list[_Segment], closed: bool) -> list[_Segment]:
     """segment_contours_xld: dois segmentos seguidos passam a um arco se a
     distância máxima do arco ao contorno for menor do que a dos dois
     segmentos; repete-se até nada mudar. Junta-se primeiro o par em que o
-    arco fica mais perto do contorno (relativamente aos segmentos)."""
+    arco fica mais perto do contorno (relativamente aos segmentos).
+
+    Uma falha ("gap", sem pontos) não entra sozinha num arco; os dois
+    segmentos à volta dela juntam-se num arco que a atravessa, com o mesmo
+    critério (ex.: uma circunferência com um troço em falta). Num canto em
+    falta os dois lados não cabem num arco e a falha fica."""
     # Índices crescentes ao longo da lista; num contorno fechado o último
     # segmento pode passar de n (dá a volta): usa-se o contorno duplicado.
     segments = list(segments)
     n = len(smooth)
     doubled = np.concatenate([smooth, smooth])
     while len(segments) > 1:
+        count = len(segments)
         best = None
-        pairs = range(len(segments)) if closed else range(len(segments) - 1)
-        for k in pairs:
-            first, second = segments[k], segments[(k + 1) % len(segments)]
-            # O último com o primeiro (fechado): o primeiro vem depois da volta.
-            a, b = first.a, (second.b + n if k + 1 == len(segments) else second.b)
-            limit = max(first.distance, second.distance)
+        for k in range(count):
+            first, second = segments[k], segments[(k + 1) % count]
+            size = 3 if second.kind == "gap" else 2       # o par, ou o par à volta da falha
+            if first.kind == "gap" or size > count or (not closed and k + size > count):
+                continue
+            last = segments[(k + size - 1) % count]
+            if last.kind == "gap":
+                continue
+            # A volta (fechado): os segmentos depois do fim vêm com +n.
+            a, b = first.a, (last.b + n if k + size > count else last.b)
+            limit = max(first.distance, last.distance)
             distance = _arc_distance(doubled, a, b)
             if distance < limit and (best is None or distance / limit < best[0]):
-                best = (distance / limit, k, a, b, distance)
+                best = (distance / limit, k, size, a, b, limit)
         if best is None:
             break
-        _ratio, k, a, b, _distance = best
+        _ratio, k, size, a, b, limit = best
         # O arco guarda a distância dos segmentos de reta que substitui: é
         # contra o polígono que cada nova junção se compara.
-        merged = _Segment(a, b, "arc", max(segments[k].distance,
-                                           segments[(k + 1) % len(segments)].distance))
-        if k + 1 == len(segments):
-            segments = segments[1:-1] + [merged]
+        merged = _Segment(a, b, "arc", limit)
+        group = {(k + d) % count for d in range(size)}
+        if k + size > count:            # dá a volta: o arco fica no fim
+            segments = [s for j, s in enumerate(segments) if j not in group] + [merged]
         else:
-            segments[k: k + 2] = [merged]
+            segments[k: k + size] = [merged]
     return segments
 
 
 def segment_contour(contour: np.ndarray, closed: bool = True) -> list[tuple[int, int, str]]:
     """Divide um contorno em retas e arcos (``segment_contours_xld``,
-    'lines_circles'). Devolve (índice inicial, índice final, tipo) de cada
+    'lines_circles'). Devolve (índice inicial, índice final, tipo: "line", "arc" ou "gap") de cada
     segmento, pela ordem do contorno (o final de um é o inicial do seguinte;
     num contorno fechado os índices dão a volta)."""
     points = np.asarray(contour, dtype=np.float64)
@@ -582,7 +629,7 @@ def segment_contour(contour: np.ndarray, closed: bool = True) -> list[tuple[int,
 
     # b) polígono de Ramer (MaxLineDist1) e e) tamanho mínimo.
     vertices = _enforce_minimum(work, [0] + sorted(_ramer(work, 0, last, MAX_LINE_DIST1)) + [last])
-    segments = [_Segment(a, b, "line", _chord_distance(work, a, b))
+    segments = [_Segment(a, b, _line_or_gap(work, a, b), _chord_distance(work, a, b))
                 for a, b in zip(vertices[:-1], vertices[1:])]
     # c) segmentos seguidos em arcos.
     segments = _merge_arcs(smooth if closed else work, segments, closed)
@@ -595,7 +642,7 @@ def segment_contour(contour: np.ndarray, closed: bool = True) -> list[tuple[int,
             refined.append(segment)
             continue
         inner = _enforce_minimum(work, [a] + sorted(_ramer(work, a, b, MAX_LINE_DIST2)) + [b])
-        refined += [_Segment(p, q, "line", _chord_distance(work, p, q))
+        refined += [_Segment(p, q, _line_or_gap(work, p, q), _chord_distance(work, p, q))
                     for p, q in zip(inner[:-1], inner[1:])]
     if len(refined) != len(segments):
         segments = _merge_arcs(smooth if closed else work, refined, closed)
@@ -641,11 +688,13 @@ def _fit_piece(points: np.ndarray, kind: str) -> Primitive | None:
     if kind == "arc":
         # Sentido em que o contorno percorre o arco (ângulo com sinal).
         angles = np.unwrap(np.arctan2(points[:, 1] - center[1], points[:, 0] - center[0]))
-        # Critério de Ramer no arco ajustado: se o arco se afasta da sua
-        # corda menos do que MaxLineDist2 (flecha r·(1 − cos(θ/2))), a reta
-        # entre as pontas cumpre a tolerância e o segmento é uma reta.
-        sweep = abs(float(angles[-1] - angles[0]))
-        if radius * (1.0 - math.cos(min(sweep, 2 * math.pi) / 2)) < MAX_LINE_DIST2:
+        # Critério de Ramer [Ramer] nos PONTOS do segmento (o mesmo da
+        # segmentação): se nenhum se afasta da corda entre as pontas mais do
+        # que MaxLineDist2, a reta cumpre a tolerância e o segmento é uma
+        # reta. Não se usa a flecha do arco ajustado: num canto curto (≈ 20
+        # pontos) o ajuste robusto sem as pontas sai achatado (raio maior)
+        # e fazia de uma curva uma reta.
+        if _chord_distance(points, 0, len(points) - 1) < MAX_LINE_DIST2:
             kind = "line"
     if kind == "arc":
         arc = Primitive(
@@ -771,6 +820,8 @@ def _fit_segments(points: np.ndarray, pieces, closed: bool):
     primitives: list[Primitive] = []
     junctions: list[np.ndarray] = []
     for start, end, kind in pieces:
+        if kind == "gap":
+            continue            # sem pontos: as vizinhas cortam-se na falha
         piece = _cyclic_slice(points, start, end) if closed else points[start : end + 1]
         if not _fittable(piece, kind):
             continue
@@ -783,6 +834,82 @@ def _fit_segments(points: np.ndarray, pieces, closed: bool):
         primitives.append(primitive)
         junctions.append(points[start].copy())
     return primitives, junctions
+
+
+def _corner_arc(run: list[Primitive], ok_limit: float) -> Primitive | None:
+    """Um arco ajustado aos pontos de todo o canto (`run`: as primitivas
+    entre dois lados), ou None se não for melhor do que elas."""
+    points = np.vstack([p.points for p in run])
+    keep = np.r_[True, np.linalg.norm(np.diff(points, axis=0), axis=1) > 1e-9]
+    points = points[keep]           # a ponta de um segmento é o início do seguinte
+    if len(points) < MIN_SEGMENT_POINTS or _chord_distance(points, 0, len(points) - 1) < MAX_LINE_DIST2:
+        return None                 # critério de Ramer: é uma reta, não um canto
+    try:
+        center, radius, residuals = fit_circle_geometric(points)
+    except (np.linalg.LinAlgError, ValueError):
+        return None
+    span = float(np.ptp(points, axis=0).max())
+    if not np.isfinite(radius) or radius > MAX_RADIUS_RATIO * max(span, 1.0):
+        return None
+    if float(np.abs(residuals).max()) >= ok_limit:
+        return None
+    angles = np.unwrap(np.arctan2(points[:, 1] - center[1], points[:, 0] - center[0]))
+    arc = Primitive(
+        "arc", points[0].copy(), points[-1].copy(),
+        float(np.sqrt(np.mean(residuals**2))),
+        center=center, radius=float(radius), sweep=float(angles[-1] - angles[0]),
+        points=points,
+    )
+    arc.start, arc.end = _project(arc, points[0]), _project(arc, points[-1])
+    return arc
+
+
+def _merge_corners(primitives: list[Primitive], junctions: list[np.ndarray], closed: bool):
+    """2b. Um arco por canto. A segmentação junta em arco só DOIS segmentos
+    de cada vez, e os vértices do polígono de Ramer caem a meio da curva:
+    um canto arredondado pode ficar «arco + reta curta» ou em retas curtas.
+    Entre dois lados (retas de CORNER_SIDE_LENGTH px ou mais), as primitivas
+    do canto passam a um só arco — ajuste geométrico sem pesos aos pontos
+    delas todas [Gander, Ahn] — se a distância máxima dos pontos ao arco
+    for MENOR do que a dos pontos aos segmentos que substitui (a corda de
+    cada primitiva): o critério do segment_contours_xld [HALCON] aplicado ao
+    canto inteiro. Um canto que já é um só arco fica como está."""
+    count = len(primitives)
+    sides = [k for k, p in enumerate(primitives)
+             if p.kind == "line" and p.length >= CORNER_SIDE_LENGTH]
+    if len(sides) < 2:
+        return primitives, junctions
+    # Pares de lados seguidos (num contorno fechado, o último com o 1.º).
+    runs = [(i, j) for i, j in zip(sides[:-1], sides[1:])]
+    if closed:
+        runs.append((sides[-1], sides[0] + count))
+    replace: dict[int, tuple[int, Primitive]] = {}     # 1.º índice -> (n.º, arco)
+    for i, j in runs:
+        members = [m % count for m in range(i + 1, j)]
+        run = [primitives[m] for m in members]
+        if not run or (len(run) == 1 and run[0].kind == "arc"):
+            continue
+        if any(p.points is None or len(p.points) < 2 for p in run):
+            continue
+        polygon = max(_chord_distance(p.points, 0, len(p.points) - 1) for p in run)
+        arc = _corner_arc(run, polygon)
+        if arc is not None:
+            replace[members[0]] = (len(members), arc)
+    if not replace:
+        return primitives, junctions
+    skip: set[int] = set()
+    for first, (size, _arc) in replace.items():
+        skip.update((first + d) % count for d in range(1, size))
+    new_primitives, new_junctions = [], []
+    for k in range(count):
+        if k in skip:
+            continue
+        if k in replace:
+            new_primitives.append(replace[k][1])
+        else:
+            new_primitives.append(primitives[k])
+        new_junctions.append(junctions[k])
+    return new_primitives, new_junctions
 
 
 def fit_contour(contour: np.ndarray) -> ContourFit | None:
@@ -807,8 +934,9 @@ def fit_contour(contour: np.ndarray) -> ContourFit | None:
             return turn
 
     pieces = segment_contour(points, closed=closed)
-    if closed and len(pieces) == 1 and pieces[0][2] == "arc":
-        # A segmentação juntou o contorno todo num arco: é uma circunferência
+    kinds = [kind for _start, _end, kind in pieces if kind != "gap"]
+    if closed and kinds == ["arc"]:
+        # A segmentação juntou o contorno todo (sem as falhas) num arco: é uma circunferência
         # (fit_circle_contour_xld com o contorno fechado). Ajuste geométrico
         # sem pesos aos pontos todos (o Ø da medição, do get_contour_circle e
         # dos blobs redondos).
@@ -826,6 +954,7 @@ def fit_contour(contour: np.ndarray) -> ContourFit | None:
         return ContourFit([arc], _arc_points(arc), full_circle=True)
 
     primitives, junctions = _fit_segments(points, pieces, closed)
+    primitives, junctions = _merge_corners(primitives, junctions, closed)
     if not primitives:
         return None
     if closed and (len(primitives) < 2 or (
