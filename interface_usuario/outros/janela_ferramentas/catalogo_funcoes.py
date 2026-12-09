@@ -128,6 +128,10 @@ def build_call(function: Function, values: dict) -> str:
     """Linha de código da chamada com os valores do formulário."""
     if function.name == "print":
         return f"print ({argument(function.params[0], values.get('Valor', ''))})"
+    if function.name == "append":
+        lista, valor = function.params
+        return (f"{argument(lista, values.get('Lista', lista.default))}"
+                f".append({argument(valor, values.get('Valor', valor.default))})")
     parts = []
     for param in function.parameters(values):
         text = argument(param, values.get(param.name, param.default))
@@ -933,6 +937,12 @@ FUNCTIONS: list[Function] = [
     Function("print", "Escrever uma mensagem", "Outras",
              "Escreve um valor na linha «Mensagem», fixa no fundo do painel Variáveis.",
              [P("Valor", "expr", "'Olá'", help="Texto entre plicas, variável ou expressão")]),
+    Function("append", "Acrescentar a uma lista", "Outras",
+             "Acrescenta um valor ao fim de uma lista (Lista.append(Valor), como no "
+             "Python; também append(Lista, Valor)). A lista tem de existir: "
+             "ex.: Lista := [] antes do ciclo.",
+             [P("Lista", "expr", "Lista", help="Nome da variável com a lista"),
+              P("Valor", "expr", "5", help="Número, texto entre plicas, variável ou expressão")]),
 ]
 
 

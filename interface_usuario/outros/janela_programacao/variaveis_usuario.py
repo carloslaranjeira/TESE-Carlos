@@ -9,6 +9,7 @@ Sintaxe ao estilo do HDevelop, executada só quando se carrega em «Run»:
     endfor
     Lista := []
     append(Lista, 5)
+    Lista.append(7)
     while (len(Lista) < 3)
         append(Lista, Lista[0] * 2)
     endwhile
@@ -516,6 +517,9 @@ _IF = re.compile(r"if\s*\((.+)\)$")
 _ELSEIF = re.compile(r"elseif\s*\((.+)\)$")
 _ASSIGN = re.compile(r"^([A-Za-z_]\w*)\s*(?:\[(.+?)\])?\s*:=\s*(.+)$")
 _CALL = re.compile(r"^([A-Za-z_]\w*)\s*\((.*)\)$")
+# Lista.append(valor): método de uma variável (só o .append, como no Python).
+_METHOD = re.compile(r"^([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*\((.*)\)$")
+_APPEND_USAGE = "Uso: Lista.append(valor) ou append(Lista, valor)."
 _WORD = re.compile(r"[A-Za-z_]+")
 
 
@@ -597,6 +601,13 @@ def _parse(lines: list[tuple[int, str]]):
             return ("assign", number, *match.groups())
         if match := _CALL.match(code):
             return ("call", number, match.group(1), _split_arguments(match.group(2)))
+        if match := _METHOD.match(code):
+            variable, method, arguments = match.groups()
+            if method != "append":
+                raise ScriptError(
+                    number, f"Método desconhecido: .{method}() (só existe o .append()).")
+            # Lista.append(valor) = append(Lista, valor)
+            return ("call", number, "append", [variable, *_split_arguments(arguments)])
         raise ScriptError(number, "Instrução não reconhecida.")
 
     program, _ = block(())
@@ -828,7 +839,7 @@ def iter_script(
             return
         if name == "append":
             if len(arguments) != 2 or not re.fullmatch(r"[A-Za-z_]\w*", arguments[0]):
-                raise ScriptError(number, "Uso: append(lista, valor).")
+                raise ScriptError(number, _APPEND_USAGE)
             target = variables.get(arguments[0])
             if not isinstance(target, list):
                 raise ScriptError(number, f"{arguments[0]} não é uma lista.")

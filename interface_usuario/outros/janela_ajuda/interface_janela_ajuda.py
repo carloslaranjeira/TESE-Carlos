@@ -1134,6 +1134,7 @@ _SIGNATURES = {
     "for": "for i := 1 to 10 by 1 … endfor",
     "while": "while (i < 10) … endwhile",
     "if": "if (Cond) … elseif (Cond) … else … endif",
+    "append": "Lista.append(Valor)  ou  append (Lista, Valor)",
 }
 
 NOTAS: dict[str, list[str]] = {
