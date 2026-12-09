@@ -42,7 +42,8 @@ class DetectionMixin:
     atributos e os outros métodos da janela principal."""
 
     def _build_pattern_panel(self) -> QWidget:
-        """Cria a subaba «Inspeção» com as abas PatchCore e FastFlow."""
+        """Cria a subaba «Inspeção» com as abas PatchCore, FastFlow e
+        Defeitos 3D."""
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -55,11 +56,14 @@ class DetectionMixin:
         self.inspection_tabs.addTab(
             self._build_fastflow_inspection_panel(), "FastFlow"
         )
+        self.inspection_tabs.addTab(
+            self._build_defects3d_inspection_panel(), "Defeitos 3D"
+        )
         return page
 
     _INSPECTION_NAMES = {
         "patchcore": "PatchCore", "fastflow": "FastFlow", "yolo": "YOLO",
-        "cad": "shape matching",
+        "cad": "shape matching", "defeitos3d": "Defeitos 3D",
     }
 
     def _add_inspection_enable(self, layout: QVBoxLayout, method: str):
@@ -117,6 +121,7 @@ class DetectionMixin:
                 "patchcore": "escolhe a pasta de treino (Treinar)",
                 "fastflow": "escolhe a pasta de treino (Treinar)",
                 "cad": "cria o modelo da imagem (ROI) ou importa um CAD",
+                "defeitos3d": "escolhe a pasta de treino (nuvens das peças boas)",
             }[method]
             if method == "cad":
                 self.statusBar().showMessage(
@@ -165,7 +170,9 @@ class DetectionMixin:
         fastflow).
         """
         if self.detection_tabs.currentIndex() == 0:
-            return ("patchcore", "fastflow")[self.inspection_tabs.currentIndex()]
+            return ("patchcore", "fastflow", "defeitos3d")[
+                self.inspection_tabs.currentIndex()
+            ]
         if self.detection_tabs.currentIndex() == 1:
             return ("yolo", "cad")[
                 self.detection_method_tabs.currentIndex()

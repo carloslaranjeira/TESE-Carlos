@@ -7,6 +7,9 @@ Cartography", Comm. ACM 24(6), 1981, pp. 381-395.
 Cada forma (reta ou círculo) é encontrada por RANSAC sobre os pontos que
 sobram, reajustada aos inliers por mínimos quadrados e as formas consecutivas
 são unidas nos cantos (fit_shape_ransac).
+
+Inclui também o plano dominante de uma nuvem de pontos 3D (fit_plane_ransac),
+usado na deteção de defeitos 3D para separar a peça da base.
 """
 import cv2
 import numpy as np
@@ -367,3 +370,92 @@ def fit_shape_ransac(points, *, iterations, threshold, min_inliers):
         contour = np.vstack((contour, contour[0]))
     return contour if len(contour) >= 3 else None
 
+
+
+# ------------------------------------------------- plano 3D (Deteção de defeitos 3D)
+# Plano n·(p − c) = 0 por três pontos; o mesmo esquema do RANSAC das retas e
+# arcos [Fischler & Bolles]: pontuação suave (_score), número de iterações
+# adaptativo (CONFIDENCE) e otimização local por mínimos quadrados ponderados.
+# Não há «troço contínuo» (os pontos de uma superfície não são ordenados).
+PLANE_SCORE_POINTS = 20000  # pontuação das hipóteses numa amostra fixa (velocidade)
+PLANE_REFINE_ITERATIONS = 5
+
+
+def _plane_build(s):
+    """Plano que passa por três pontos (centro e normal unitária, nz ≥ 0)."""
+    normal = np.cross(s[1] - s[0], s[2] - s[0])
+    norm = np.linalg.norm(normal)
+    if norm < 1e-12:
+        return None
+    normal = normal / norm
+    if normal[2] < 0:
+        normal = -normal
+    return s.mean(axis=0), normal
+
+
+def _plane_error(p, m):
+    """Distância de cada ponto ao plano."""
+    return np.abs((p - m[0]) @ m[1])
+
+
+def _plane_refit(p, w):
+    """Reajusta o plano aos inliers: mínimos quadrados ortogonais ponderados
+    (o mesmo ajuste do módulo ajuste_plano da deteção de defeitos 3D)."""
+    from ferramentas.deteccao.inspecao.Deteçao_Defeitos3D.ajuste_plano import _weighted_plane
+
+    if (w > 0).sum() < 3:
+        return None
+    return _weighted_plane(p, w)
+
+
+def fit_plane_ransac(points, *, iterations, threshold, min_inliers):
+    """Plano dominante de uma nuvem de pontos (N × 3) por RANSAC.
+
+    `threshold`: distância máxima (mesmas unidades dos pontos) de um inlier.
+    Devolve (centro, normal unitária, máscara dos inliers) ou None.
+    """
+    points = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    n = len(points)
+    if n < max(3, min_inliers):
+        return None
+    cv2.setRNGSeed(0)
+    if n > PLANE_SCORE_POINTS:
+        pick = np.zeros(PLANE_SCORE_POINTS, dtype=np.int32)
+        cv2.randu(pick, 0, n)
+        scoring = points[pick]
+    else:
+        scoring = points
+    iterations = max(int(iterations), 50)
+    samples = np.zeros((iterations, 3), dtype=np.int32)
+    cv2.randu(samples, 0, n)
+    best, best_score, limit, i = None, 0.0, iterations, 0
+    while i < min(limit, iterations):
+        sample, i = samples[i], i + 1
+        if len(set(sample)) < 3:
+            continue
+        model = _plane_build(points[sample])
+        if model is None:
+            continue
+        score, w = _score(_plane_error(scoring, model), threshold)
+        if score <= best_score:
+            continue
+        best, best_score = model, score
+        ratio = (w > 0).sum() / len(scoring)
+        if ratio**3 >= 1.0:
+            break
+        limit = min(limit, int(np.log(1 - CONFIDENCE) / np.log(1 - ratio**3)) + 1)
+    if best is None:
+        return None
+    for _ in range(PLANE_REFINE_ITERATIONS):  # otimização local (IRLS)
+        score, w = _score(_plane_error(points, best), threshold)
+        refined = _plane_refit(points, w)
+        if refined is None or not _finite(refined):
+            break
+        new_score = _score(_plane_error(points, refined), threshold)[0]
+        if new_score <= score:
+            break
+        best = refined
+    mask = _plane_error(points, best) <= threshold
+    if mask.sum() < min_inliers:
+        return None
+    return best[0], best[1], mask

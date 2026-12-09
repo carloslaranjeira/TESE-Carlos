@@ -812,6 +812,51 @@ FUNCTIONS: list[Function] = [
              [_IMG, P("ROI", "roi_opt", "", help="Só dentro desta ROI (vazio = imagem toda)"),
               P("MinScore", "num", "25", unit="%"), P("Detections", "out", "Detections"),
               P("MaxScore", "out", "MaxScore", help="Melhor confiança (%); opcional")]),
+    Function("read_height_map", "Ler nuvem / mapa de alturas", "Inspeção",
+             "Lê a nuvem de pontos da câmara 3D (.ply, mm) e converte-a num mapa de "
+             "alturas acima da base, com a grelha Dx, Dy (mm/píxel); ou lê um mapa já "
+             "feito (.npy, .npz, .tif, .png 16 bits). AlturaMinima (só nuvens): tira os "
+             "pontos a menos disso da base. O nome guarda o mapa (para o "
+             "find_defects_3d) e uma imagem em cores para ver.",
+             [P("HeightMap", "out", "HeightMap"), P("Ficheiro", "file", "peca_nuvem.ply"),
+              P("Dx", "num", "0.25", unit="mm/px"), P("Dy", "num", "0.25", unit="mm/px"),
+              P("AlturaMinima", "num", "0", unit="mm", help="Só nuvens .ply; 0 = todos os pontos")]),
+    Function("train_defects_3d", "Treinar modelo 3D", "Inspeção",
+             "Modelo da peça boa, treinado com as nuvens (.ply) da pasta de treino: "
+             "'plano' (A, sem pasta), 'estatistico' (B, média e desvio por píxel; "
+             "peças sempre na mesma posição), 'aprendido' (B + PatchCore sobre o "
+             "desvio) ou 'pose_livre' (peças pousadas em qualquer rotação: registo 6D "
+             "a cada peça boa). SigmaSensor = ruído do sensor (mm); Dx, Dy = grelha do "
+             "mapa de alturas; AlturaMinima = os pontos a menos disto da base saem.",
+             [P("Pasta", "file", "", help="Nuvens (.ply) das peças boas"),
+              P("Modelo", "choice", "pose_livre", ("plano", "estatistico", "aprendido", "pose_livre")),
+              P("SigmaSensor", "num", "0.15", unit="mm"),
+              P("Dx", "num", "0.25", unit="mm/px"), P("Dy", "num", "0.25", unit="mm/px"),
+              P("AlturaMinima", "num", "0", unit="mm")]),
+    Function("find_defects_3d", "Defeitos 3D", "Inspeção",
+             "Identifica os defeitos da peça (sem tipo): a nuvem da imagem RGB dada "
+             "(o .ply com o mesmo nome) comparada com o modelo — desvio em σ, "
+             "histerese KAlto/KBaixo, desvio e área mínimos; decide com o desvio "
+             "máximo + incerteza (k = 2). Os defeitos ficam desenhados na imagem. "
+             "Saídas: imagem do desvio, nº de defeitos, desvio de maior |d| (mm) e "
+             "1/0 se a peça está OK.",
+             [_IMG, P("KAlto", "num", "5"),
+              P("KBaixo", "num", "3"), P("DMin", "num", "0.02", unit="mm"),
+              P("AreaMin", "num", "0.05", unit="mm²"), P("DesvioMax", "num", "0.1", unit="mm"),
+              P("Defects3D", "out", "Defects3D"), P("NumDefects3D", "out", "NumDefects3D"),
+              P("MaxDeviation3D", "out", "MaxDeviation3D"), P("Defects3DOk", "out", "Defects3DOk")]),
+    Function("dev_display_training_3d", "Janela das peças boas 3D", "Inspeção",
+             "Mostra as peças boas aprendidas pelo train_defects_3d: imagem RGB e mapa "
+             "de alturas de cada uma (◀ ▶ para mudar); no modelo de pose livre, o erro "
+             "do registo de cada peça boa às outras.", []),
+    Function("dev_display_defects_3d", "Janela dos defeitos 3D", "Inspeção",
+             "Abre o resultado do último find_defects_3d: a imagem com os defeitos e o "
+             "mapa de desvio (σ), como a janela das anomalias (◀ ▶ entre os resultados "
+             "do Run).", []),
+    Function("dev_display_point_cloud_3d", "Janela da nuvem de pontos 3D", "Inspeção",
+             "Mostra em 3D a nuvem da peça usada pelo último find_defects_3d (sem a "
+             "base), com cores pelo desvio, pela altura ou RGB. Rato: esquerdo roda, "
+             "direito desloca, roda faz zoom.", []),
     Function("anomaly_patchcore", "Anomalias (PatchCore)", "Inspeção",
              "Procura anomalias com o modelo treinado pelo train_patchcore. "
              "AnomalyMap = nº de regiões anómalas; AnomalyScore = o maior desvio "
@@ -870,6 +915,20 @@ FUNCTIONS: list[Function] = [
              "Desliga a sessão OPC UA.", [P("OpcUaHandle", "image", "OpcUaHandle")]),
     Function("close_opc_ua_server", "Fechar sessão OPC UA", "Comunicação",
              "Fecha a sessão OPC UA.", [P("OpcUaHandle", "image", "OpcUaHandle")]),
+    Function("select_variables", "Selecionar variáveis para exportar", "Comunicação",
+             "Junta as variáveis escolhidas (nome e valor) numa só variável, para o "
+             "write_json. Ex.: CentroidRow, CentroidColumn -> Dados = "
+             "{'CentroidRow': ..., 'CentroidColumn': ...}. Só variáveis de controlo "
+             "(números, texto, listas); a ordem é a escrita.",
+             [P("Variaveis", "expr", "CentroidRow, CentroidColumn",
+                help="Nomes das variáveis, separados por vírgulas"),
+              P("Dados", "out", "Dados")]),
+    Function("write_json", "Exportar para ficheiro JSON", "Comunicação",
+             "Grava os dados (ex.: do select_variables) num ficheiro JSON, para "
+             "outro equipamento ler (ex.: uma CNC). Sem extensão, junta .json; a "
+             "pasta é criada se não existir; o ficheiro anterior é substituído.",
+             [P("Dados", "expr", "Dados", help="Variável a gravar (ex.: a do select_variables)"),
+              P("Ficheiro", "file", "C:/cnc/dados.json")]),
     # ----- Outras -----
     Function("print", "Escrever uma mensagem", "Outras",
              "Escreve um valor na linha «Mensagem», fixa no fundo do painel Variáveis.",

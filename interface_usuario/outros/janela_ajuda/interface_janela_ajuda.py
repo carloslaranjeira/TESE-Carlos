@@ -446,7 +446,10 @@ em cada ponta; circunferências pela distância geométrica) e os cantos são as
 ponto de tangência quando uma reta encosta a um arco). As <b>arestas</b> são
 só os troços retos, numerados pela ordem do contorno; os arcos aparecem à
 parte (raio, ângulo, comprimento) e um furo redondo tem 0 arestas. A área e
-o perímetro são os da figura formada pelas retas e pelos arcos.</li>
+o perímetro são os da figura formada pelas retas e pelos arcos. Um contorno
+aberto que dá <b>mais de uma volta</b> (ex.: furo com a parede à vista: duas
+arestas paralelas ligadas em espiral) é ajustado como figura fechada: a 1.ª
+volta e a última são ajustadas e fica a de menor erro quadrático médio.</li>
 <li><b>Ajuste de segmentos de reta</b> (opção da página «Medição»; como o
 <code>union_collinear_contours_xld</code> do HALCON): um lado partido em duas
 retas por um degrau pequeno na aresta (ex.: 1–2 px) passa a <b>uma só
@@ -735,6 +738,17 @@ set_opc_ua_value (OpcUa, 'ns=2;s=Resultado', PecaOk)</pre>
 mensagem é o que o programa do PLC espera. Os comandos estão no catálogo
 <i>Procurar</i> (categoria Comunicação).</p>
 
+<h3>Exportar para JSON (ex.: CNC)</h3>
+<p>Escolhem-se as variáveis a enviar e grava-se o ficheiro que o outro
+equipamento lê:</p>
+<pre>select_variables (CentroidRow, CentroidColumn, Dados)
+write_json (Dados, 'C:/cnc/centroides.json')</pre>
+<p>O ficheiro fica <code>{"CentroidRow": ..., "CentroidColumn": ...}</code>
+(listas incluídas, se houver várias peças). O último argumento do
+<code>select_variables</code> é a variável de saída. O <code>write_json</code>
+substitui o ficheiro em cada Run (no Run contínuo, em cada ciclo), sem o
+deixar escrito a meio.</p>
+
 <h3>Várias câmaras</h3>
 <p>Com várias fontes (câmaras ligadas e/ou imagens abertas: Image1, Image2,
 ...) cada verificação fica ligada a uma imagem (coluna <b>Imagem</b>); ao
@@ -1004,26 +1018,35 @@ FERRAMENTAS: dict[str, str] = {
         "<p><b>Contours</b>: o contorno inicial, tal como o método de deteção o dá "
         "(os pontos ligados junto à região de cada blob, dilatada 3,5 px, como o "
         "reduce_domain do HALCON). Um contorno aberto fica aberto.</p>"
-        "<p><b>union_adjacent_contours_xld</b> (opção «Unir pontas próximas»): "
+        "<p><b>union_adjacent_contours_xld</b> (só no código, sem opção na aba): "
         "une os troços com falhas pequenas (≤ FalhaMaxAbs px e ≤ FalhaMaxRel do "
         "troço) que seguem o bordo do blob, antes do ajuste.</p>"
-        "<p><b>union_collinear_contours_xld</b> (vem comentada no código: tira o * para "
-        "a usar): depois do ajuste, junta as retas seguidas que são a mesma reta (ex.: o "
+        "<p><b>union_collinear_contours_xld</b> (opção «Ajuste de segmentos de reta», "
+        "a mesma da página «Medição» das Medições, com os mesmos parâmetros): depois do "
+        "ajuste, junta as retas seguidas que são a mesma reta (ex.: o "
         "lado de uma tampa partido em duas por um degrau de 1–2 px na aresta) e ajusta "
         "uma só reta aos pontos das duas: ângulo ≤ AnguloMax (graus), pontas a ≤ "
         "DesvioMax px da outra reta, falha ≤ FalhaMaxAbs px e ≤ FalhaMaxRel × a mais "
-        "longa. O resultado fica em <code>UnionFittedContours</code>; para medir esses "
-        "contornos, escreve-o tu no <code>area_center_xld</code> e no "
-        "<code>length_xld</code> (o código não muda sozinho).</p>"
+        "longa. O resultado fica em <code>UnionFittedContours</code>, e com a opção o "
+        "<code>area_center_xld</code> e o <code>length_xld</code> medem-no.</p>"
         "<p><b>FittedContours</b>: os contornos ajustados por mínimos quadrados "
         "(retas e arcos), de onde vêm a área, o perímetro e o centro (BlobRow, "
         "BlobColumn: centro de massa do contorno ajustado, subpíxel, menos os "
-        "furos; é onde fica a cruz vermelha). Um contorno aberto "
-        "fecha pelo modelo, sem acrescentar pontos: um lado partido a meio fica "
-        "uma só reta com os pontos dos dois troços; um canto em falta é a "
-        "interseção dos dois lados. Só se a folga for no máximo metade da "
-        "primitiva onde fica e o contorno ajustado seguir o bordo do blob; senão "
-        "fica aberto e o blob sem área nem perímetro.</p>"
+        "furos; é onde fica a cruz vermelha). Se nenhum contorno fica fechado "
+        "com a área do blob, os troços que correm junto ao bordo da região "
+        "(o contorno partido em vários, ou um só aberto) são ajustados JUNTOS, "
+        "pela ordem do bordo, como um contorno fechado, sem acrescentar pontos: "
+        "um lado partido fica uma só reta com os pontos dos dois troços; um canto "
+        "em falta (também arredondado) é a interseção das primitivas vizinhas; "
+        "num círculo, o arco ajustado passa a falha. Um troço repetido ao lado "
+        "de outro mais longo (a aresta da parede) fica de fora. Aceite só se, em "
+        "cada falha, o contorno ajustado (reta ou arco) seguir o bordo da região "
+        "a ≤ 3 px (descontado o desvio que os pontos detetados já têm do bordo, "
+        "que depende do threshold); senão tenta-se cada troço sozinho e, se não "
+        "fechar, o blob fica sem área nem perímetro. Um contorno "
+        "que dá mais de uma volta (furo com a parede à vista: a ligação passa da "
+        "aresta da abertura para a da face, em espiral) é ajustado como fechado: "
+        "a 1.ª volta ou a última, a de menor erro quadrático médio.</p>"
         "<p>Trocar o método, τ_R ou δ na linha da deteção, ou o Metodo no "
         "select_shape, atualiza a aba.</p>"
     ),
@@ -1145,6 +1168,20 @@ NOTAS: dict[str, list[str]] = {
     "train_fastflow": ["Já treinado com a mesma pasta → não treina de novo.",
                        "O Run espera pelo fim do treino."],
     "anomaly_patchcore": ["Precisa de train_patchcore antes."],
+    "train_defects_3d": ["Treina com as nuvens (.ply) da pasta de treino.",
+                         "Já treinado com os mesmos dados → não treina de novo.",
+                         "'estatistico' precisa de 5 ou mais peças boas, sempre na mesma posição.",
+                         "'pose_livre': peças pousadas numa base, em qualquer rotação."],
+    "dev_display_training_3d": ["Depois de train_defects_3d; não precisa de imagem.",
+                                "◀ ▶ (ou as setas) mudam de peça boa."],
+    "dev_display_defects_3d": ["Depois de find_defects_3d.",
+                               "Num ciclo, ◀ ▶ percorrem os resultados do Run."],
+    "dev_display_point_cloud_3d": ["Depois de find_defects_3d.",
+                                   "Esquerdo roda, direito desloca, roda faz zoom;",
+                                   "duplo clique repõe a vista."],
+    "find_defects_3d": ["Precisa de train_defects_3d antes.",
+                        "Image = imagem RGB aberta; a nuvem é o .ply com o mesmo nome",
+                        "(peca_rgb.png → peca_nuvem.ply). Os defeitos ficam desenhados nela."],
     "anomaly_fastflow": ["Precisa de train_fastflow antes."],
     "verification": ["Criterio: 'tol', 'min' (>= Nominal) ou 'max' (<= Nominal).",
                      "'none' numa tolerância = sem limite desse lado.",

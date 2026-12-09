@@ -29,6 +29,11 @@ nossa (estão no bloco «Parâmetros», com o valor de omissão da fonte ao lado
 Passos (a DETEÇÃO — Canny-Steger, Roberts-Zernike — e a LIGAÇÃO dos pontos
 em contornos ficam fora deste módulo):
 
+0. **Contorno aberto com mais de uma volta** (ex.: furo com a parede à
+   vista, duas arestas paralelas ligadas em espiral): uma figura fechada é
+   uma volta, por isso ajusta-se a 1.ª volta e a última, cada uma como
+   contorno fechado, e fica a de menor erro quadrático médio dos pontos ao
+   contorno ajustado [MVAA 3.8.1, Ahn] (``_fit_one_turn``).
 1. **Segmentação** (``segment_contours_xld``, modo 'lines_circles'):
    a) o contorno é suavizado (``smooth_contours_xld``: cada ponto é
       projetado na reta de regressão dos pontos à sua volta) — só para a
@@ -796,6 +801,11 @@ def fit_contour(contour: np.ndarray) -> ContourFit | None:
     if len(points) < 2 * MIN_SEGMENT_POINTS:
         return None
 
+    if not closed:
+        turn = _fit_one_turn(points)
+        if turn is not None:
+            return turn
+
     pieces = segment_contour(points, closed=closed)
     if closed and len(pieces) == 1 and pieces[0][2] == "arc":
         # A segmentação juntou o contorno todo num arco: é uma circunferência
@@ -822,6 +832,66 @@ def fit_contour(contour: np.ndarray) -> ContourFit | None:
             len(primitives) == 2 and all(p.kind == "line" for p in primitives))):
         return None
     return _assemble(primitives, junctions, closed=closed)
+
+
+def _winding(points: np.ndarray) -> np.ndarray:
+    """Ângulo acumulado (rad, a partir de 0, no sentido do contorno) de cada
+    ponto à volta do centro dos pontos."""
+    center = points.mean(axis=0)
+    angles = np.unwrap(np.arctan2(points[:, 1] - center[1], points[:, 0] - center[0]))
+    angles = angles - angles[0]
+    return angles if angles[-1] >= 0 else -angles
+
+
+def _distance_to_outline(points: np.ndarray, outline: np.ndarray) -> np.ndarray:
+    """Distância ortogonal de cada ponto ao contorno fechado `outline`
+    (o segmento mais próximo do polígono)."""
+    a = np.asarray(outline, dtype=np.float64)
+    b = np.roll(a, -1, axis=0)
+    ab = b - a
+    length2 = np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-12)
+    ap = points[:, None, :] - a[None, :, :]
+    t = np.clip(np.einsum("nij,ij->ni", ap, ab) / length2, 0.0, 1.0)
+    nearest = a[None, :, :] + t[..., None] * ab[None, :, :]
+    return np.sqrt(np.min(np.sum((points[:, None, :] - nearest) ** 2, axis=2), axis=1))
+
+
+def _fit_one_turn(points: np.ndarray) -> ContourFit | None:
+    """Contorno aberto que dá MAIS DE UMA VOLTA (ex.: um furo onde se vê a
+    parede: a aresta da abertura e a da face correm lado a lado num troço, e
+    a ligação passa de uma para a outra sem voltar ao início). Um contorno
+    fechado é uma volta: as pontas coincidem (``close_contours_xld``) — o
+    troço que se repete está a mais numa das pontas.
+
+    Candidatos: a 1.ª volta (sem o troço repetido do fim) e a última (sem o
+    do início), cada uma ajustada como contorno fechado. Fica a de menor
+    média dos quadrados das distâncias ortogonais dos pontos ao contorno
+    ajustado (o critério dos mínimos quadrados [MVAA 3.8.1, Ahn]; a média,
+    porque as duas voltas não têm o mesmo número de pontos): o troço
+    que não pertence à mesma figura afasta-se do ajuste. None se o contorno
+    não der uma volta completa."""
+    if len(points) < 4 * MIN_SEGMENT_POINTS:
+        return None
+    angles = _winding(points)
+    total = float(angles[-1])
+    if total < 2 * math.pi:
+        return None
+    first_end = int(np.argmax(angles >= 2 * math.pi))        # 1.ª volta: [0, end)
+    last_start = int(np.argmax(angles >= total - 2 * math.pi))  # última: [start, fim]
+    best, best_cost = None, math.inf
+    for turn in (points[:first_end], points[last_start:]):
+        if len(turn) < 2 * MIN_SEGMENT_POINTS:
+            continue
+        try:
+            fit = fit_contour(np.vstack([turn, turn[:1]]))   # 1.º ponto no fim: fechado
+        except (np.linalg.LinAlgError, ValueError, ZeroDivisionError):
+            continue
+        if fit is None or not fit.closed or len(fit.outline) < 3:
+            continue
+        cost = float(np.mean(_distance_to_outline(turn, fit.outline) ** 2))
+        if cost < best_cost:
+            best, best_cost = fit, cost
+    return best
 
 
 def _assemble(primitives: list[Primitive], junctions: list[np.ndarray], closed: bool) -> ContourFit:

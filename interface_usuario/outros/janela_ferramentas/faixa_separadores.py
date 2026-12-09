@@ -54,6 +54,7 @@ DESCRIPTIONS = {
     "Medições": "Medidas entre elementos",
     "PatchCore": "Deteção de anomalias (PatchCore)",
     "FastFlow": "Deteção de anomalias (FastFlow)",
+    "Defeitos 3D": "Artigo científico",
     "YOLO": "Deteção de objetos com rede YOLO",
     "Modelo (create)": "Criar o modelo de pattern matching",
     "Procura (find)": "Procurar o modelo na imagem",

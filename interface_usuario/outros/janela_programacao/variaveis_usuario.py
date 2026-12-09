@@ -26,6 +26,11 @@ import math
 import operator
 import re
 
+from ferramentas.outros.comunicacao.exportar_json import (
+    SELECT_USAGE,
+    WRITE_USAGE,
+    select_variables,
+)
 from ferramentas.verificacoes.verificacoes import VERIFY_USAGE, verification_name_positions
 
 MESSAGE_NAMES = ("Message", "Mensagem")
@@ -102,6 +107,8 @@ NAME_POSITIONS = {
     "receive_data": {1},
     "send_data": set(),
     "close_socket": set(),
+    # write_json (Dados, Ficheiro): os dois são valores.
+    "write_json": set(),
     # grab_image (Image, AcqHandle1): a imagem de saída e a câmara são nomes.
     "grab_image": {0, 1},
     # Câmaras GenICam: a câmara é um nome; o valor lido é uma saída.
@@ -125,6 +132,13 @@ NAME_POSITIONS = {
     "anomaly_patchcore": {0, 2, 3},
     "anomaly_fastflow": {0, 2, 3},
     "find_data_code_2d": {0, 1, 3},
+    # Defeitos 3D: a imagem (ou o mapa de alturas) e as saídas são nomes.
+    "read_height_map": {0},
+    "train_defects_3d": set(),
+    "find_defects_3d": {0, 6, 7, 8, 9},
+    "dev_display_training_3d": set(),
+    "dev_display_defects_3d": set(),
+    "dev_display_point_cloud_3d": set(),
 }
 
 def _anomaly_name_positions(arguments: list) -> set[int]:
@@ -169,6 +183,7 @@ ARGUMENT_COUNTS = {
         (3,), "get_framegrabber_param (AcqHandle2, 'ExposureTime', Valor)"),
     "write_image": ((4,), "write_image (Image, Formato, Fundo, Ficheiro)"),
     "write_marked_image": ((3,), "write_marked_image (Image, Formato, Ficheiro)"),
+    "write_json": ((2,), WRITE_USAGE),
     "detect_centroid": (
         (4, 5),
         "detect_centroid (Image, CentroidRow, CentroidColumn, CentroidArea [, CentroidPhi])",
@@ -777,6 +792,30 @@ def iter_script(
             if top and kind not in ("for", "while"):
                 yield from absorb(("done", number, _last_line(node), state))
 
+    def select_operation(number: int, arguments: list[str]) -> dict:
+        """select_variables (Var1, Var2, ..., Dados): Dados = {nome: valor}
+        das variáveis escritas (o nome vai para o JSON, por isso passam os
+        nomes e não só os valores)."""
+        if len(arguments) < 2 or not all(_IDENTIFIER.fullmatch(a) for a in arguments):
+            raise ScriptError(number, f"Uso: {SELECT_USAGE}.")
+        *names, target = arguments
+        values = []
+        for item in names:
+            if item in variables:
+                values.append(variables[item])
+            elif is_iconic is not None and is_iconic(item):
+                raise ScriptError(
+                    number,
+                    f"select_variables: {item} é uma imagem/região; só se "
+                    "exportam variáveis de controlo (números, texto, listas).",
+                )
+            else:
+                raise ScriptError(number, f"select_variables: {item} não está definida.")
+        try:
+            return {target: select_variables(names, values)}
+        except ValueError as exc:
+            raise ScriptError(number, str(exc)) from None
+
     def call(number: int, name: str, arguments: list[str]):
         if name == "stop":
             if arguments:
@@ -794,6 +833,9 @@ def iter_script(
             if not isinstance(target, list):
                 raise ScriptError(number, f"{arguments[0]} não é uma lista.")
             target.append(evaluate(number, arguments[1]))
+            return
+        if name == "select_variables":
+            variables.update(select_operation(number, arguments))
             return
         if call_operation is None:
             raise ScriptError(number, f"Operação desconhecida: {name}.")

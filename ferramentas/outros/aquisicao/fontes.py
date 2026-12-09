@@ -26,6 +26,7 @@ class Source:
     frozen: bool = False            # câmara: imagem congelada
     rois: object = None             # reservado (as ROIs vivem na tela)
     number: int = 0                 # ImageN no programa (fixo enquanto aberta)
+    path: str | None = None         # imagem: ficheiro de onde foi aberta (ou None)
 
     @property
     def is_camera(self) -> bool:
@@ -97,6 +98,8 @@ class SourceManager:
             previous = self.items[index]
             if previous.rois is not None:
                 source.rois = previous.rois     # mantém as ROIs da imagem
+            if source.path is None:
+                source.path = previous.path     # mostrar de novo: o mesmo ficheiro
             source.number = previous.number
             self.items[index] = source
             return index
@@ -109,9 +112,11 @@ class SourceManager:
         """Variável do programa da fonte `index` (Image{n}, com o número dela)."""
         return f"Image{self.items[index].number}"
 
-    def register_image(self, frame: np.ndarray, data: bytes | None, name: str) -> int:
-        """Junta uma imagem aberta às fontes e devolve a sua posição."""
-        return self.register(Source("image", name, frame, data))
+    def register_image(self, frame: np.ndarray, data: bytes | None, name: str,
+                       path: str | None = None) -> int:
+        """Junta uma imagem aberta às fontes e devolve a sua posição. `path`:
+        o ficheiro de onde veio (ex.: para encontrar a nuvem de pontos dela)."""
+        return self.register(Source("image", name, frame, data, path=path))
 
     # ---------- imagens / câmaras ----------
     def images(self) -> list[Source]:

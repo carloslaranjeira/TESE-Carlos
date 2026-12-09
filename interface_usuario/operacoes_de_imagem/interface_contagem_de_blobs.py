@@ -4,6 +4,7 @@ import numpy as np
 from PySide6.QtWidgets import QCheckBox
 
 from ferramentas.comum import Context, Overlay, Result, fmt_area, fmt_length
+from ferramentas.medicoes.ajuste_e_medicao import minimos_quadrados as lsq
 from ferramentas.operacoes_de_imagem.contagem_de_blobs import connected_blobs, select_shape
 from ferramentas.medicoes.segmentacao import segment
 from interface_usuario.outros.comum.painel_base import (
@@ -38,17 +39,29 @@ class BlobPanel(AnalysisPanel):
         self.cmb_method = make_combo(["Canny-Steger", "Roberts-Zernike"])
         self.spin_roberts_threshold = make_dspin(0, 1000, 60, 1, 1.0)
         self.spin_delta = make_dspin(0, 2, 0.7071, 4, 0.01)
-        # União das pontas próximas (union_adjacent_contours_xld).
-        self.chk_union = QCheckBox("Unir pontas próximas")
+        # Ajuste de segmentos de reta (union_collinear_contours_xld): a mesma
+        # função e os mesmos parâmetros da página «Medição» das Medições.
+        self.chk_union = QCheckBox("Ajuste de segmentos de reta")
         self.chk_union.setChecked(False)
-        self.spin_union_abs = make_dspin(0, 100, 6, 2, 0.5, " px")
-        self.spin_union_rel = make_dspin(0, 1, 0.05, 3, 0.01)
+        self.chk_union.setToolTip(
+            "Junta as retas seguidas que são a mesma reta (union_collinear_contours_xld) "
+            "e ajusta uma só reta aos pontos das duas.")
+        self.spin_collinear_abs = make_dspin(0, 1000, lsq.UNION_MAX_DIST_ABS, 2, 0.5, " px")
+        self.spin_collinear_rel = make_dspin(0, 10, lsq.UNION_MAX_DIST_REL, 3, 0.05)
+        self.spin_collinear_shift = make_dspin(0, 100, lsq.UNION_MAX_SHIFT, 2, 0.1, " px")
+        self.spin_collinear_angle = make_dspin(0, 90, lsq.UNION_MAX_ANGLE, 2, 0.5, " °")
+        self.union_spins = (self.spin_collinear_abs, self.spin_collinear_rel,
+                            self.spin_collinear_shift, self.spin_collinear_angle)
         # Explicação completa nas dicas (as etiquetas ficam curtas).
         self.cmb_method.setToolTip("Deteção das arestas dos blobs (área, perímetro e Contours).")
         self.spin_roberts_threshold.setToolTip("Limiar τ_R do Roberts: candidatos com R > τ_R.")
         self.spin_delta.setToolTip("Limiar δ do Zernike: aceita a aresta se |l| ≤ δ.")
-        self.spin_union_abs.setToolTip("Falha máxima entre pontas a unir (px).")
-        self.spin_union_rel.setToolTip("Falha máxima relativa ao comprimento do maior troço.")
+        self.spin_collinear_abs.setToolTip(
+            "Falha máxima entre o fim de uma reta e o início da seguinte (px).")
+        self.spin_collinear_rel.setToolTip("Falha máxima relativa ao comprimento da reta mais longa.")
+        self.spin_collinear_shift.setToolTip(
+            "Desvio lateral máximo: as pontas de cada reta a menos disto da outra reta (px).")
+        self.spin_collinear_angle.setToolTip("Ângulo máximo entre as duas retas (graus).")
         self.spin_min_area = make_dspin(0, 10_000_000, 30, 4, 1.0, " px²")
         self.spin_max_blobs = make_spin(1, 1000, 30)
         self.chk_max_area = QCheckBox("Ativar área máxima")
@@ -69,8 +82,7 @@ class BlobPanel(AnalysisPanel):
         for w in (self.cmb_scope, self.cmb_fg):
             w.currentIndexChanged.connect(self.emit_changed)
         for w in (self.spin_min_area, self.spin_max_blobs,
-                  self.spin_roberts_threshold, self.spin_delta,
-                  self.spin_union_abs, self.spin_union_rel):
+                  self.spin_roberts_threshold, self.spin_delta, *self.union_spins):
             w.valueChanged.connect(self.emit_changed)
         self.chk_union.toggled.connect(self.emit_changed)
         self.chk_union.toggled.connect(self._update_method_rows)
@@ -90,8 +102,10 @@ class BlobPanel(AnalysisPanel):
         form.addRow("Limiar τ_R:", self.spin_roberts_threshold)
         form.addRow("Limiar δ:", self.spin_delta)
         form.addRow(self.chk_union)
-        form.addRow("Falha máx.:", self.spin_union_abs)
-        form.addRow("Falha relativa:", self.spin_union_rel)
+        form.addRow("Falha máx.:", self.spin_collinear_abs)
+        form.addRow("Falha relativa máx.:", self.spin_collinear_rel)
+        form.addRow("Desvio lateral máx.:", self.spin_collinear_shift)
+        form.addRow("Ângulo máx.:", self.spin_collinear_angle)
         self._form = form
         self._update_method_rows()
         form.addRow(self.lbl_help)
@@ -106,8 +120,15 @@ class BlobPanel(AnalysisPanel):
         roberts = self.cmb_method.currentIndex() == 1
         for widget in (self.spin_roberts_threshold, self.spin_delta):
             self._form.setRowVisible(widget, roberts)
-        for widget in (self.spin_union_abs, self.spin_union_rel):
+        for widget in self.union_spins:
             self._form.setRowVisible(widget, self.chk_union.isChecked())
+
+    def union_parameters(self) -> tuple[float, float, float, float] | None:
+        """(falha máx., falha relativa, desvio lateral, ângulo em graus) do
+        union_collinear_contours_xld, ou None sem a opção."""
+        if not self.chk_union.isChecked():
+            return None
+        return tuple(float(spin.value()) for spin in self.union_spins)
 
     def on_entry_loaded(self):
         """Valores carregados: mostra os limiares do método escolhido."""

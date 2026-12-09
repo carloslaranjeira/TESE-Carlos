@@ -288,9 +288,9 @@ class ProgramEditingMixin:
                 )
             else:
                 self.detection_tabs.setCurrentWidget(self.pattern_panel)
-                if method in ("patchcore", "fastflow"):
+                if method in ("patchcore", "fastflow", "defeitos3d"):
                     self.inspection_tabs.setCurrentIndex(
-                        ("patchcore", "fastflow").index(method)
+                        ("patchcore", "fastflow", "defeitos3d").index(method)
                     )
             return
         if key == "calibracao":

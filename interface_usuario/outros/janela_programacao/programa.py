@@ -46,6 +46,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import QPointF
 
 from ferramentas.comum import Context
+from ferramentas.outros.comunicacao.exportar_json import write_json
 from ferramentas.verificacoes.verificacoes import (
     check_operation,
     verify_operation, count_operation, group_operation, reset_checks, time_operation,
@@ -63,6 +64,10 @@ from ferramentas.medicoes.caliper.caliper_programa import (
     CALIPER_COMMANDS,
     CALIPER_NAME_POSITIONS,
     caliper_operation,
+)
+from interface_usuario.deteccao.inspecao.interface_defeitos3d import (
+    DEFECTS3D_OPERATORS, defects3d_line_updates, defects3d_operation,
+    defects3d_program_lines, defects3d_ready,
 )
 from interface_usuario.outros.janela_programacao.variaveis_usuario import (
     ARGUMENT_COUNTS,
@@ -411,6 +416,7 @@ def _classify_edit(
             _command_name(original_code) in _INSPECTION_OPERATORS
             # Ficheiro do modelo mudado ou a linha comentada (= apagada).
             or _command_name(original_code) == "read_yolo_model"
+            or _command_name(original_code) in DEFECTS3D_OPERATORS
         )
         and original_code != edited_code
     ):
@@ -1944,7 +1950,10 @@ def _defined_names(code: str) -> list[str]:
     kind, items = parts
     if kind.startswith("call:"):
         operation = kind.split(":")[1]
-        if operation not in _OUTPUT_FIRST:
+        if operation == "select_variables":
+            # (Var1, Var2, ..., Dados): as variáveis escolhidas são entradas.
+            items = items[-1:]
+        elif operation not in _OUTPUT_FIRST:
             items = items[1:]
     names = [text.strip() for text, can_define in items if can_define]
     return [name for name in names if _is_bare_name(name)]
@@ -2004,8 +2013,7 @@ def check_program_names(window, initial=()):
             kind == "g" and _is_comment(view._lines[ref].text)
             and number <= len(code_lines) and code_lines[number - 1][1]
         ):
-            # Linha gerada comentada a que o utilizador tirou o * (ex.:
-            # union_collinear_contours_xld nos blobs): é código dele.
+            # Linha gerada comentada a que o utilizador tirou o *: é código dele.
             defined.update(_defined_names(code_lines[number - 1][1]))
     seen: set[str] = set()
     current: dict[str, tuple[str, int]] = {}
@@ -2823,6 +2831,14 @@ def _apply_parameter_line(window, key: str, original: str, edited: str):
         return [], [], []       # executadas como estão no Run
     if key == "inspecao" and _command_name(edited) in _INSPECTION_OPERATORS:
         return _inspection_roi_updates(window, original, edited)
+    if key == "inspecao" and _command_name(original) in DEFECTS3D_OPERATORS:
+        call = _CALL.fullmatch(_code_part(edited).strip())
+        if call is None:
+            raise ValueError("Linha da inspeção 3D incompleta.")
+        return defects3d_line_updates(
+            window, _code_part(original), _code_part(edited),
+            _split_arguments(call.group(2)),
+        )
     if key == "inspecao" and _command_name(edited) == "read_yolo_model":
         path = re.search(r"""['"](.*)['"]""", edited)
         if path is None:
@@ -2843,14 +2859,13 @@ def _apply_parameter_line(window, key: str, original: str, edited: str):
         for control, value in assignments:
             _validate_numeric(control, value, control.objectName() or key)
         return assignments, [(option, True)], []
-    if key == "blobs" and _command_name(edited) == "union_adjacent_contours_xld":
+    if key == "blobs" and _command_name(edited) == "union_collinear_contours_xld":
+        # Ajuste de segmentos de reta dos blobs: os 4 números vão para a aba.
         numbers = [float(n) for n in _NUMBER.findall(_code_part(edited))]
-        if len(numbers) != 2:
-            raise ValueError(
-                "Uso: union_adjacent_contours_xld (Contours, UnionContours, "
-                "FalhaMaxAbs, FalhaMaxRel, 'attr_keep').")
+        if len(numbers) != 4:
+            raise ValueError(_UNION_COLLINEAR_USAGE)
         panel = window.blob_panel
-        assignments = [(panel.spin_union_abs, numbers[0]), (panel.spin_union_rel, numbers[1])]
+        assignments = list(zip(panel.union_spins, numbers))
         for control, value in assignments:
             _validate_numeric(control, value, control.objectName() or "blobs")
         return assignments, [(panel.chk_union, True)], []
@@ -3719,6 +3734,19 @@ def apply_program_edits(
     else:
         pending, deleted = _align_edits(lines, edited_text.split("\n"))
     pending, deleted = _commented_as_deleted(lines, pending, deleted)
+    # Blobs: apagar (ou comentar) só a linha do ajuste de segmentos de reta
+    # desliga essa opção da aba; o resto do bloco continua gerado pela aba.
+    blob_code = {
+        i for i, line in enumerate(lines)
+        if line.key == "blobs" and not _is_comment(line.text)
+    }
+    union_lines = {
+        i for i in blob_code
+        if _command_name(_code_part(lines[i].text)) == "union_collinear_contours_xld"
+    }
+    if union_lines & set(deleted) and not blob_code <= set(deleted):
+        deleted = [i for i in deleted if i not in union_lines]
+        window.blob_panel.chk_union.setChecked(False)
     convert: set[str] = set()      # blocos que passam a código escrito
     removed_operations = _deleted_operations(lines, deleted, view, convert)
     # Geometria/Tolerâncias: apagar algumas linhas tira esses itens da aba
@@ -3727,13 +3755,6 @@ def apply_program_edits(
         if not 0 <= index < len(lines):
             continue
         line = lines[index]
-        if (
-            line.key == "blobs" and _line_ident(line) not in removed_operations
-            and _command_name(_code_part(line.text)) == "union_adjacent_contours_xld"
-        ):
-            # Sem a união: o fit_least_squares volta a usar os Contours.
-            window.blob_panel.chk_union.setChecked(False)
-            continue
         if line.key in ("tolerancias", "geometria", "caliper") and (
             _line_ident(line) not in removed_operations
             or _line_ident(line) != line.key      # bloco de um item: sai esse item
@@ -6671,6 +6692,9 @@ def iter_user_script(window, lines: list[tuple[int, str]], continuous: bool = Fa
     reset_history = getattr(window, "reset_anomaly_history", None)
     if reset_history is not None:
         reset_history()     # dev_display_anomaly: só os resultados deste Run
+    reset_3d = getattr(window, "reset_defects3d_history", None)
+    if reset_3d is not None:
+        reset_3d()          # dev_display_defects_3d / _point_cloud_3d: idem
     window.script_code_overlays = {}
     window.script_clear = None
     window.script_models = {}
@@ -6736,6 +6760,9 @@ def iter_user_script(window, lines: list[tuple[int, str]], continuous: bool = Fa
             return _write_image_operation(window, values)
         if name == "write_marked_image":
             return _write_marked_image_operation(window, values)
+        if name == "write_json":
+            write_json(values[0], values[1])
+            return {}
         if name in GEOMETRY_COMMANDS or name in CALIPER_COMMANDS:
             before = {id(o) for o in window.__dict__.get("script_geometry_overlays") or []}
             if name in GEOMETRY_COMMANDS:
@@ -6795,6 +6822,8 @@ def iter_user_script(window, lines: list[tuple[int, str]], continuous: bool = Fa
             return {}
         if name in _INSPECTION_OPERATORS:
             return _inspection_operation(window, name, values)
+        if name in DEFECTS3D_OPERATORS:
+            return defects3d_operation(window, name, values)
         if name == "find_data_code_2d":
             return _codes_operation(window, values)
         if name in ("find_scaled_shape_model", "find_shape_model"):
@@ -7603,17 +7632,6 @@ def _blobs(window):
         roi = _roi_arg(window, panel.cmb_scope.currentIndex() == 0, key="blobs")
         color = "white" if light else "black"
         method = panel.detection_method()
-        if panel.chk_union.isChecked():
-            fitted = "UnionContours"
-            union = [
-                "* Pontas próximas unidas (falha máx. absoluta em px e relativa ao "
-                "troço; só ao longo do bordo do blob)",
-                f"union_adjacent_contours_xld (Contours, UnionContours, "
-                f"{_n(panel.spin_union_abs.value())}, "
-                f"{_n(panel.spin_union_rel.value())}, 'attr_keep')",
-            ]
-        else:
-            fitted, union = "Contours", []
         if method == "roberts_zernike":
             detection = [
                 "* Arestas dos blobs: Roberts-Zernike (como nas Medições)",
@@ -7626,20 +7644,20 @@ def _blobs(window):
                 "* Arestas dos blobs: Canny-Steger (como nas Medições)",
                 f"canny_steger_edges ({cur}, SelectedRegions, BlobEdges)",
             ]
-        # Ajuste de segmentos de reta (union_collinear_contours_xld): a linha
-        # vem comentada; tirar o * só chama a função. Para medir os contornos
-        # unidos, muda-se à mão a variável do area_center_xld / length_xld.
-        from ferramentas.medicoes.ajuste_e_medicao import minimos_quadrados as lsq  # noqa: PLC0415
-        defaults = (lsq.UNION_MAX_DIST_ABS, lsq.UNION_MAX_DIST_REL,
-                    lsq.UNION_MAX_SHIFT, lsq.UNION_MAX_ANGLE)
-        collinear_lines = [
-            "* Ajuste de segmentos de reta (tira o * para o usar): retas seguidas "
-            "colineares passam a uma (falha máx. em px e relativa à mais longa, "
-            "desvio lateral em px, ângulo em graus); para medir os contornos unidos, "
-            "usa UnionFittedContours no area_center_xld e no length_xld",
-            "* union_collinear_contours_xld (FittedContours, UnionFittedContours, "
-            + ", ".join(_n(value) for value in defaults) + ", 'attr_keep')",
-        ]
+        # Ajuste de segmentos de reta (union_collinear_contours_xld): a mesma
+        # linha da página «Medição» das Medições; com a opção, a área e o
+        # perímetro vêm dos contornos unidos.
+        union = panel.union_parameters()
+        if union is not None:
+            measured = "UnionFittedContours"
+            collinear_lines = [
+                "* Ajuste de segmentos de reta: retas seguidas colineares passam a uma "
+                "(falha máx. em px e relativa à mais longa, desvio lateral em px, ângulo em graus)",
+                "union_collinear_contours_xld (FittedContours, UnionFittedContours, "
+                + ", ".join(_n(value) for value in union) + ", 'attr_keep')",
+            ]
+        else:
+            measured, collinear_lines = "FittedContours", []
         return [
             f"* Blobs (regiões ligadas; áreas do select_shape em {unit})",
             (
@@ -7654,14 +7672,13 @@ def _blobs(window):
             *detection,
             "* Contours: os contornos detetados de cada blob",
             "edges_to_contours (BlobEdges, Contours)",
-            *union,
-            f"* FittedContours: {fitted} ajustados (mínimos quadrados); um contorno "
+            "* FittedContours: Contours ajustados (mínimos quadrados); um contorno "
             "aberto fecha pelo modelo (canto = interseção das retas)",
-            f"fit_least_squares ({fitted}, FittedContours)",
+            "fit_least_squares (Contours, FittedContours)",
             *collinear_lines,
             "* Área e perímetro dos contornos ajustados",
-            "area_center_xld (FittedContours, BlobArea, BlobRow, BlobColumn)",
-            "length_xld (FittedContours, BlobPerimeter)",
+            f"area_center_xld ({measured}, BlobArea, BlobRow, BlobColumn)",
+            f"length_xld ({measured}, BlobPerimeter)",
             "connect_and_holes (SelectedRegions, NumConnected, NumHoles)",
         ], None
     return build
@@ -7813,6 +7830,8 @@ def _training(window):
             lines += [
                 f"* Aprendizagem ({method})",
                 f"train_{method} ({quote}{posix}{quote})",
+                "* Descomenta para ver as imagens aprendidas noutra janela:",
+                _RunText("* dev_display_training ()"),
             ]
         return lines, None
     return build
@@ -7827,6 +7846,9 @@ def _inspection(window, method):
     }
     if method == "cad":
         return _shape_matching(window)
+    if method == "defeitos3d":
+        # Inspeciona a imagem corrente (a nuvem dela); a imagem segue igual.
+        return lambda cur: (defects3d_program_lines(window, cur), None)
     operator, result = labels[method]
 
     def build(cur):
@@ -7850,6 +7872,11 @@ def _inspection(window, method):
             f"{value}, {result}, {_INSPECTION_SCORES[method]})"
             + _roi_note(window, uses_roi, key=f"inspecao_{method}")
         )
+        if method != "yolo":
+            lines += [
+                "* Descomenta para ver o resultado (deteção e mapa de calor) noutra janela:",
+                _RunText("* dev_display_anomaly ()"),
+            ]
         return lines, None
     return build
 
@@ -8165,7 +8192,7 @@ def _only_entry(panel, name, build):
     return run
 
 
-INSPECTION_METHODS = ("patchcore", "fastflow", "yolo", "cad")
+INSPECTION_METHODS = ("patchcore", "fastflow", "yolo", "cad", "defeitos3d")
 # Owner das linhas de cada inspeção (inspecao_yolo, ...): apagar o bloco de
 # uma no programa desativa só essa.
 INSPECTION_OWNER_PREFIX = "inspecao_"
@@ -8174,6 +8201,8 @@ INSPECTION_OWNER_PREFIX = "inspecao_"
 def inspection_ready(window, method: str) -> bool:
     """A inspeção tem de onde vir o modelo (o modelo só existe no Run: a aba
     guarda o ficheiro YOLO ou a pasta de treino e o código carrega/treina)."""
+    if method == "defeitos3d":
+        return defects3d_ready(window)
     if window.inspection_matchers.get(method) is not None:
         return True
     if method == "yolo":

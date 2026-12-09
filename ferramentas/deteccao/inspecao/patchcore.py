@@ -86,6 +86,64 @@ class PatchCoreMatcher(AnomalyViewsMixin):
                 "A pasta selecionada não contém imagens compatíveis."
             )
 
+        def loader(path: Path):
+            def load() -> np.ndarray:
+                try:
+                    data = np.fromfile(path, dtype=np.uint8)
+                    image = cv2.imdecode(data, cv2.IMREAD_COLOR)
+                except (OSError, cv2.error) as exc:
+                    raise PatchCoreError(
+                        f"Não foi possível abrir {path.name}: {exc}"
+                    ) from exc
+                if image is None or image.size == 0:
+                    raise PatchCoreError(
+                        f"O ficheiro {path.name} não é uma imagem válida."
+                    )
+                return image
+            return load
+
+        matcher = cls._train_items(
+            [loader(path) for path in image_paths], progress, cancelled
+        )
+        matcher.training_directory = str(root)
+        matcher.training_paths = [str(path) for path in image_paths]
+        return matcher
+
+    @classmethod
+    def train_images(
+        cls,
+        images: list[np.ndarray],
+        progress: Callable[[int, int], None] | None = None,
+        cancelled: threading.Event | None = None,
+    ) -> PatchCoreMatcher:
+        """Constrói a memória com imagens já em memória (ex.: mapas de
+        alturas codificados pela deteção de defeitos 3D). Aceita imagens de 8
+        bits BGR/cinzento ou float em [0, 1] com 1 ou 3 canais."""
+        if not images:
+            raise PatchCoreError("Não há imagens boas para treinar o PatchCore.")
+        return cls._train_items(
+            [lambda image=image: image for image in images], progress, cancelled
+        )
+
+    @classmethod
+    def _train_items(
+        cls,
+        loaders: list[Callable[[], np.ndarray]],
+        progress: Callable[[int, int], None] | None = None,
+        cancelled: threading.Event | None = None,
+    ) -> PatchCoreMatcher:
+        """Treino comum: memória de patches e limiar a partir das imagens
+        devolvidas por `loaders` (uma de cada vez)."""
+        try:
+            import torch
+            import torch.nn.functional as functional
+            from torchvision.models import ResNet18_Weights, resnet18
+        except ImportError as exc:
+            raise PatchCoreError(
+                "O PatchCore requer PyTorch e torchvision. "
+                "Instala as dependências do projeto."
+            ) from exc
+
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         try:
             model = resnet18(weights=ResNet18_Weights.DEFAULT)
@@ -113,24 +171,14 @@ class PatchCoreMatcher(AnomalyViewsMixin):
         validation: list[np.ndarray] = []
         memory_seen = 0
         validation_seen = 0
-        total = len(image_paths)
+        total = len(loaders)
 
         try:
             with torch.inference_mode():
-                for image_index, path in enumerate(image_paths, 1):
+                for image_index, load in enumerate(loaders, 1):
                     if cancelled is not None and cancelled.is_set():
                         raise PatchCoreError("Treino PatchCore cancelado.")
-                    try:
-                        data = np.fromfile(path, dtype=np.uint8)
-                        image = cv2.imdecode(data, cv2.IMREAD_COLOR)
-                    except (OSError, cv2.error) as exc:
-                        raise PatchCoreError(
-                            f"Não foi possível abrir {path.name}: {exc}"
-                        ) from exc
-                    if image is None or image.size == 0:
-                        raise PatchCoreError(
-                            f"O ficheiro {path.name} não é uma imagem válida."
-                        )
+                    image = load()
                     patches = cls._extract_patches(
                         image, model, device, mean, std, torch, functional
                     )
@@ -189,7 +237,7 @@ class PatchCoreMatcher(AnomalyViewsMixin):
                 f"Não foi possível calcular o limiar PatchCore: {exc}"
             ) from exc
 
-        matcher = cls(
+        return cls(
             model,
             memory_tensor,
             anomaly_threshold,
@@ -197,9 +245,6 @@ class PatchCoreMatcher(AnomalyViewsMixin):
             anomaly_mean,
             anomaly_std,
         )
-        matcher.training_directory = str(root)
-        matcher.training_paths = [str(path) for path in image_paths]
-        return matcher
 
     @classmethod
     def _extract_patches(
@@ -220,9 +265,22 @@ class PatchCoreMatcher(AnomalyViewsMixin):
             (cls.INPUT_SIZE, cls.INPUT_SIZE),
             interpolation=cv2.INTER_AREA,
         )
-        rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
-        tensor = torch.from_numpy(rgb).to(device).permute(2, 0, 1)
-        tensor = tensor.float().div_(255).unsqueeze(0)
+        if np.issubdtype(resized.dtype, np.floating):
+            # Imagem float em [0, 1] (ex.: mapa de alturas codificado): um
+            # canal é repetido nos três; não há divisão por 255.
+            if resized.ndim == 2:
+                rgb = np.repeat(resized[..., None], 3, axis=2)
+            else:
+                rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
+            rgb = np.ascontiguousarray(np.nan_to_num(rgb, nan=0.0), dtype=np.float32)
+            tensor = torch.from_numpy(rgb).to(device).permute(2, 0, 1)
+            tensor = tensor.unsqueeze(0)
+        else:
+            if resized.ndim == 2:
+                resized = cv2.cvtColor(resized, cv2.COLOR_GRAY2BGR)
+            rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
+            tensor = torch.from_numpy(rgb).to(device).permute(2, 0, 1)
+            tensor = tensor.float().div_(255).unsqueeze(0)
         tensor = (tensor - mean) / std
         features = cls._feature_map(model, tensor, functional, torch)
         return (
@@ -263,6 +321,15 @@ class PatchCoreMatcher(AnomalyViewsMixin):
             )[0]
             distances.append(batch_distances.min(dim=1).values)
         return torch.cat(distances)
+
+    @staticmethod
+    def _display_image(image: np.ndarray) -> np.ndarray:
+        """Imagem de 8 bits para o fundo do mapa de calor (as imagens float
+        em [0, 1] são convertidas; as de 8 bits ficam como estão)."""
+        if not np.issubdtype(image.dtype, np.floating):
+            return image
+        scaled = np.clip(np.nan_to_num(image, nan=0.0), 0.0, 1.0) * 255.0
+        return (scaled + 0.5).astype(np.uint8)
 
     def render_combined(
         self, image: np.ndarray, result: AnomalyResult | None = None
@@ -390,7 +457,7 @@ class PatchCoreMatcher(AnomalyViewsMixin):
         final_mask = np.zeros(score_map.shape, dtype=np.uint8)
         cv2.drawContours(final_mask, kept_contours, -1, 255, cv2.FILLED)
         heatmap, overlay = render_anomaly_overlay(
-            region, z_map, threshold_z, kept_contours
+            self._display_image(region), z_map, threshold_z, kept_contours
         )
         offset = np.array([[offset_x, offset_y]], dtype=np.int32)
         elapsed_ms = (time.perf_counter() - start) * 1000

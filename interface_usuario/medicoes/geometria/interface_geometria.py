@@ -424,7 +424,7 @@ class GeometryPanel(QWidget):
         buttons = QHBoxLayout()
         ui.cmb_new_kind = QComboBox()
         ui.cmb_new_kind.addItems(["Ponto", "Reta", "Círculo"])
-        ui.btn_add_element = QPushButton("Adicionar")
+        ui.btn_add_element = QPushButton("Adicionar elemento")
         ui.btn_remove_element = QPushButton("Remover")
         buttons.addWidget(ui.cmb_new_kind)
         buttons.addWidget(ui.btn_add_element)

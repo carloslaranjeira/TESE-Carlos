@@ -96,11 +96,13 @@ class OpenImagesMixin:
         self._mark_active_tile()
 
     def _register_loaded_image(
-        self, frame: np.ndarray, image_data: bytes, image_name: str
+        self, frame: np.ndarray, image_data: bytes, image_name: str,
+        path: str | None = None,
     ) -> int:
         """Junta a imagem à lista (substitui a que tiver o mesmo nome).
-        Devolve a posição entre as imagens (Image1 = 0, ...)."""
-        index = self.sources.register_image(frame, image_data, image_name)
+        Devolve a posição entre as imagens (Image1 = 0, ...). `path`: o
+        ficheiro de onde foi aberta (None = mantém o que já tinha)."""
+        index = self.sources.register_image(frame, image_data, image_name, path)
         return self.sources.image_position(index)
 
     # As imagens abertas (sem as câmaras): é para estas que o código usa
@@ -343,7 +345,7 @@ class OpenImagesMixin:
                 failed.append(Path(path).name)
                 continue
             index = self._register_loaded_image(
-                frame, image_data.tobytes(), Path(path).name
+                frame, image_data.tobytes(), Path(path).name, str(Path(path))
             )
             if first is None:
                 first = index

@@ -159,7 +159,7 @@ class MonocularCalibrationPanel(ChessboardMixin, QWidget):
 
         buttons = QHBoxLayout()
         self.btn_add_view = QPushButton("Recolher vista")
-        self.btn_calibrate = QPushButton("Calibrar câmara")
+        self.btn_calibrate = QPushButton("Calibrar")
         self.btn_clear = QPushButton("Limpar")
         buttons.addWidget(self.btn_add_view)
         buttons.addWidget(self.btn_calibrate)

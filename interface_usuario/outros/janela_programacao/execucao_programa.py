@@ -117,7 +117,8 @@ class ProgramExecutionMixin:
                     except (OSError, cv2.error):
                         frame = None
                     if frame is not None:
-                        opened.append((frame, data.tobytes(), image_path.name))
+                        opened.append((frame, data.tobytes(), image_path.name,
+                                       str(image_path)))
                         names_of.setdefault(written, []).append(image_path.name)
                 folders.add(written)
                 continue
@@ -133,11 +134,11 @@ class ProgramExecutionMixin:
                     f"'{written}' não foi encontrada (verifica o caminho do ficheiro)."
                 )
                 return None
-            opened.append((frame, data.tobytes(), written))
+            opened.append((frame, data.tobytes(), written, str(path)))
             names_of.setdefault(written, []).append(written)
         first = None
-        for frame, data, written in opened:
-            index = self._register_loaded_image(frame, data, written)
+        for frame, data, written, path in opened:
+            index = self._register_loaded_image(frame, data, written, path)
             first = index if first is None else first
         # A linha escrita passa a ser a linha gerada (o mesmo texto): sai das
         # notas para não ficar repetida.
@@ -646,7 +647,7 @@ class ProgramExecutionMixin:
         self._clear_program_results()
         self._refresh(force_analysis=True)
 
-    _INSPECTION_METHODS = ("yolo", "patchcore", "fastflow", "cad")
+    _INSPECTION_METHODS = ("yolo", "patchcore", "fastflow", "cad", "defeitos3d")
 
     def _stop_targets(self) -> list[str]:
         """Inspeções com o código no programa (a caixa «Ativar»), seja qual

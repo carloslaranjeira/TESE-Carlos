@@ -322,8 +322,14 @@ def fit_outlines(contours: list[np.ndarray], origin: tuple[int, int] = (0, 0)) -
 
 
 # Fecho de um contorno aberto pelo modelo ajustado (mínimos quadrados).
-MAX_GAP_FRACTION = 0.5      # a folga é no máximo metade da primitiva onde fica
+# Valores escolha nossa (sem equivalente no HALCON, onde o fecho é o
+# fit_line_contour_xld + intersection_lines feito à mão).
 CLOSURE_BOUNDARY = 3.0      # px: o fecho tem de ficar junto ao bordo da região
+# Diferença máxima entre a área do contorno ajustado e a da região do blob
+# (limitada pelo bordo dos píxeis) para o contorno ser o do blob.
+AREA_TOLERANCE = 0.35
+# Dois troços sobrepõem-se se cobrirem mais do que isto do mesmo bordo (px).
+PIECE_OVERLAP = 2.0
 
 
 def _distance_to_primitive(primitive, q: np.ndarray) -> float:
@@ -337,69 +343,158 @@ def _distance_to_primitive(primitive, q: np.ndarray) -> float:
     return float(np.linalg.norm(q - (a + t * ab)))
 
 
-def close_by_fit(points: np.ndarray, boundary: np.ndarray):
-    """Fecha um contorno aberto pelo ajuste (como fit_line_contour_xld +
-    intersection_lines no HALCON), sem acrescentar pontos: o contorno é
-    ajustado como fechado, com a folga entre a última ponta e a primeira; as
-    primitivas só usam os pontos detetados, por isso a folga fica definida
-    pelos lados à volta (lado partido: uma só reta com os pontos dos dois
-    troços; canto em falta: a interseção dos dois lados).
+def _expected_area(boundary: np.ndarray) -> float:
+    """Área da região limitada pelo bordo dos píxeis (contorno pelo meio dos
+    píxeis da margem, mais meia margem): a referência para emparelhar."""
+    return float(cv2.contourArea(boundary)) + float(cv2.arcLength(boundary, True)) / 2
 
-    Aceite só se a folga for no máximo MAX_GAP_FRACTION de cada primitiva
-    onde fica (há pontos suficientes para a definir) e se o contorno ajustado
-    seguir o bordo da região do blob junto à folga. Devolve o ContourFit
-    fechado, ou None."""
-    points = np.asarray(points, dtype=np.float64)
-    gap = float(np.linalg.norm(points[-1] - points[0]))
-    if gap <= 1e-9:
+
+def _boundary_pieces(pieces: list, boundary: np.ndarray) -> tuple[list[np.ndarray], set[int]]:
+    """Troços do bordo exterior do blob, pela ordem e no sentido do bordo da
+    região, e os índices de todos os troços que correm junto ao bordo. Fica
+    de fora um troço que não corre junto ao bordo (mediana da distância >
+    CLOSURE_BOUNDARY: um furo, outra aresta) e um troço que cobre a mesma
+    parte do bordo que outro mais longo (a aresta da parede ao lado da da
+    face). A ordem pelo bordo da região é regra nossa: no HALCON os troços
+    vêm do reduce_domain e o union_adjacent_contours_xld junta-os pelas
+    pontas."""
+    border = boundary.reshape(-1, 2).astype(np.float64)
+    if len(border) < 3:
+        return [], set()
+    steps = np.linalg.norm(np.roll(border, -1, axis=0) - border, axis=1)
+    position = np.concatenate([[0.0], np.cumsum(steps)[:-1]])
+    perimeter = float(steps.sum())
+    if perimeter <= 0:
+        return [], set()
+    found = []
+    near: set[int] = set()
+    for index, piece in enumerate(pieces):
+        points = np.asarray(piece, dtype=np.float64)
+        if len(points) < 8:
+            continue
+        distances = np.linalg.norm(points[:, None, :] - border[None, :, :], axis=2)
+        nearest = np.argmin(distances, axis=1)
+        if np.median(distances[np.arange(len(points)), nearest]) > CLOSURE_BOUNDARY:
+            continue
+        near.add(index)
+        # Posição ao longo do bordo, contínua (sem o salto no fim da volta).
+        along = np.unwrap(position[nearest] / perimeter * 2 * np.pi) / (2 * np.pi) * perimeter
+        if along[-1] < along[0]:
+            points, along = points[::-1], along[::-1]
+        found.append((float(along[-1] - along[0]), float(along[0] % perimeter), points))
+    kept: list[tuple[float, float, np.ndarray]] = []
+    for length, start, points in sorted(found, key=lambda item: -item[0]):
+        if any(
+            min(start + length, other + other_length + shift) - max(start, other + shift)
+            > PIECE_OVERLAP
+            for other_length, other, _ in kept
+            for shift in (-perimeter, 0.0, perimeter)
+        ):
+            continue
+        kept.append((length, start, points))
+    return [points for _, _, points in sorted(kept, key=lambda item: item[1])], near
+
+
+def close_by_fit(pieces: list, boundary: np.ndarray):
+    """Fecha um contorno aberto pelo ajuste (como fit_line_contour_xld +
+    intersection_lines no HALCON), sem acrescentar pontos: os troços, pela
+    ordem do bordo, são ajustados como UM contorno fechado; as primitivas só
+    usam os pontos detetados, por isso cada folga fica definida pelos lados à
+    volta (lado partido: uma só reta com os pontos dos dois troços; canto em
+    falta: a interseção dos dois lados; num círculo, o arco ajustado).
+
+    Aceite só se, em cada folga, o contorno ajustado (reta ou arco) seguir o
+    bordo da região do blob (a ≤ CLOSURE_BOUNDARY px): a região é a prova,
+    independente da aresta, da forma onde faltam pontos. Devolve o
+    ContourFit fechado, ou None."""
+    pieces = [np.asarray(piece, dtype=np.float64) for piece in pieces]
+    if not pieces:
+        return None
+    points = np.vstack(pieces)
+    if float(np.linalg.norm(points[-1] - points[0])) <= 1e-9:
         return None
     fit = least_squares.fit_contour(np.vstack([points, points[:1]]))
     if fit is None or not fit.closed or not fit.primitives:
         return None
-    middle = (points[0] + points[-1]) / 2
-    touching = [p for p in fit.primitives
-                if _distance_to_primitive(p, middle) <= gap / 2 + 2.0]
-    if not touching:
-        return None
-    if any(gap > MAX_GAP_FRACTION * p.length for p in touching):
-        return None
-    # O contorno ajustado junto à folga segue o bordo da região.
-    for t in np.linspace(0.0, 1.0, max(2, int(math.ceil(gap)) + 1)):
-        q = points[-1] + t * (points[0] - points[-1])
-        nearest = min(fit.primitives, key=lambda p: _distance_to_primitive(p, q))
-        if nearest.kind == "line":
-            q = least_squares._project(nearest, q)
-        if abs(cv2.pointPolygonTest(boundary, (float(q[0]), float(q[1])), True)) > CLOSURE_BOUNDARY:
-            return None
+
+    def signed(q) -> float:     # > 0 dentro da região
+        return cv2.pointPolygonTest(boundary, (float(q[0]), float(q[1])), True)
+
+    # O bordo da região está deslocado da aresta subpíxel (píxeis inteiros,
+    # limiar do threshold): o desvio de referência é o dos pontos detetados.
+    offset = float(np.median([signed(q) for q in points]))
+    for index, piece in enumerate(pieces):
+        end, start = piece[-1], pieces[(index + 1) % len(pieces)][0]
+        gap = float(np.linalg.norm(start - end))
+        for t in np.linspace(0.0, 1.0, max(2, int(math.ceil(gap)) + 1)):
+            q = end + t * (start - end)
+            nearest = min(fit.primitives, key=lambda p: _distance_to_primitive(p, q))
+            q = least_squares._project(nearest, q)      # reta ou arco ajustado
+            if abs(signed(q) - offset) > CLOSURE_BOUNDARY:
+                return None
     return fit
 
 
 def fit_blob_outlines(
     blobs: list, by_blob: dict[int, list], fits: dict[int, list] | None = None
 ) -> tuple[list[dict], dict]:
-    """Mínimos quadrados aos contornos detetados de cada blob. Um contorno
-    aberto é fechado pelo modelo ajustado (close_by_fit), se der. Devolve
+    """Mínimos quadrados aos contornos detetados de cada blob. Se nenhum fica
+    fechado com a área do blob, os troços do bordo exterior (partido em
+    vários, ou um só aberto) são ajustados juntos e fechados pelo modelo
+    (close_by_fit); se isso não der, cada troço aberto sozinho. Devolve
     (polígonos fechados com área/perímetro/centro, n.º do blob -> contornos
     ajustados para desenhar: fechados ou, se não fecharem, abertos).
     `fits`: se dado, fica com n.º do blob -> ajustes (ContourFit: retas,
     arcos, contorno), pela mesma ordem dos contornos desenhados."""
     fits = {} if fits is None else fits
+    errors = (ValueError, ZeroDivisionError, np.linalg.LinAlgError, cv2.error)
     for blob in blobs:
         boundary = blob.contour.astype(np.float32).reshape(-1, 1, 2)
-        for contour in by_blob.get(blob.index, []):
+        fitted: list[tuple[int, object]] = []    # (n.º do troço, ajuste)
+        for index, contour in enumerate(by_blob.get(blob.index, [])):
             points = np.asarray(contour, dtype=np.float64)
             if len(points) < 8:
                 continue
             try:
                 fit = least_squares.fit_contour(points)
-                if fit is not None and not fit.closed and len(boundary) >= 3:
-                    fit = close_by_fit(points, boundary) or fit
-            except (ValueError, ZeroDivisionError, np.linalg.LinAlgError, cv2.error):
+            except errors:
                 continue
-            if fit is None or len(fit.outline) < 2:
-                continue
-            fits.setdefault(blob.index, []).append(fit)
+            if fit is not None and len(fit.outline) >= 2:
+                fitted.append((index, fit))
+        if len(boundary) >= 3:
+            expected = _expected_area(boundary)
+            if not any(
+                fit.closed and abs(fit.area - expected) <= AREA_TOLERANCE * max(expected, 1.0)
+                for _, fit in fitted
+            ):
+                fitted = _close_blob(fitted, by_blob.get(blob.index, []), boundary)
+        fits.setdefault(blob.index, []).extend(fit for _, fit in fitted)
     return blob_outlines_from_fits(blobs, fits)
+
+
+def _close_blob(fitted: list, pieces: list, boundary: np.ndarray) -> list:
+    """Fecha o contorno de um blob: os troços do bordo juntos e, se não der,
+    cada troço aberto sozinho. `fitted`: (n.º do troço em `pieces`, ajuste);
+    devolve a lista atualizada."""
+    errors = (ValueError, ZeroDivisionError, np.linalg.LinAlgError, cv2.error)
+    ordered, near = _boundary_pieces(pieces, boundary)
+    try:
+        joint = close_by_fit(ordered, boundary) if len(ordered) > 1 else None
+    except errors:
+        joint = None
+    if joint is not None:
+        # Os troços do bordo (e os repetidos ao lado) passam a um contorno;
+        # os outros (furos) ficam como estavam.
+        return [(-1, joint)] + [(i, fit) for i, fit in fitted if i not in near]
+    result = []
+    for index, fit in fitted:
+        if not fit.closed:
+            try:
+                fit = close_by_fit([pieces[index]], boundary) or fit
+            except errors:
+                pass
+        result.append((index, fit))
+    return result
 
 
 def blob_outlines_from_fits(blobs: list, fits: dict[int, list]) -> tuple[list[dict], dict]:
@@ -451,10 +546,7 @@ def assign_outlines(blobs: list[BlobInfo], outlines: list[dict]) -> int:
         boundary = blob.contour.astype(np.float32).reshape(-1, 1, 2)
         if len(boundary) < 3:
             continue
-        pixel_perimeter = float(cv2.arcLength(boundary, True))
-        # Área limitada pelo bordo dos píxeis (contorno pelo meio dos píxeis
-        # da margem, mais meia margem): a referência para emparelhar.
-        expected = float(cv2.contourArea(boundary)) + pixel_perimeter / 2
+        expected = _expected_area(boundary)
         inside = [
             i for i, outline in enumerate(outlines)
             if i not in used
@@ -462,7 +554,7 @@ def assign_outlines(blobs: list[BlobInfo], outlines: list[dict]) -> int:
         ]
         candidates = [
             i for i in inside
-            if abs(outlines[i]["area"] - expected) <= 0.35 * max(expected, 1.0)
+            if abs(outlines[i]["area"] - expected) <= AREA_TOLERANCE * max(expected, 1.0)
         ]
         if not candidates:
             continue

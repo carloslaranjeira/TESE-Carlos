@@ -589,6 +589,19 @@ class ConfigurationMixin:
                     False,
                 ),
             }
+            # Blobs: «Unir pontas próximas» (2 parâmetros) passou a «Ajuste de
+            # segmentos de reta», com os 4 parâmetros da Medição; o desvio
+            # lateral e o ângulo ficam com o valor atual se não vierem.
+            for old, new in (("spin_union_abs", "spin_collinear_abs"),
+                             ("spin_union_rel", "spin_collinear_rel")):
+                old_value = widgets.pop(f"blob_panel.{old}", None)
+                if isinstance(old_value, dict):
+                    widgets.setdefault(f"blob_panel.{new}", old_value)
+            missing_blob_union = {
+                f"blob_panel.{name}"
+                for name in ("spin_collinear_abs", "spin_collinear_rel",
+                             "spin_collinear_shift", "spin_collinear_angle")
+            } - set(widgets)
             widgets.pop("bin_panel.chk_gaussian", None)  # passou para os filtros
             # Envio ao PLC saiu da aba Tolerâncias (escreve-se à mão).
             # E o tipo de tolerância (agora sempre nominal e desvios).
@@ -652,6 +665,7 @@ class ConfigurationMixin:
                     *missing_filter_names,
                     *new_controls,
                     *missing_measurement_names,
+                    *missing_blob_union,
                 },
             )
             updates.extend(

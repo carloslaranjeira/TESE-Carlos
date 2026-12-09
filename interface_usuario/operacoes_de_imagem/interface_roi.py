@@ -61,7 +61,7 @@ class RoiPanel(Panel):
         self._roi_list_layout = QGridLayout(self._roi_list)
         self._roi_list_layout.setContentsMargins(0, 0, 0, 0)
         self._roi_list_layout.setSpacing(6)
-        self.btn_add_roi = QPushButton("Nova ROI")
+        self.btn_add_roi = QPushButton("Adicionar ROI")
         self.btn_add_roi.clicked.connect(self.roi_add_requested.emit)
         roi_buttons = QWidget()
         roi_buttons_layout = QHBoxLayout(roi_buttons)

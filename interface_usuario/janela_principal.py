@@ -122,6 +122,7 @@ from interface_usuario.deteccao.deteccao.interface_yolo import YoloMixin
 from interface_usuario.deteccao.deteccao.interface_shape_matching import ShapeMatchingMixin
 from interface_usuario.deteccao.inspecao.interface_patchcore import PatchCoreMixin
 from interface_usuario.deteccao.inspecao.interface_fastflow import FastFlowMixin
+from interface_usuario.deteccao.inspecao.interface_defeitos3d import Defects3DMixin
 from interface_usuario.deteccao.inspecao.janela_anomalias import AnomalyWindowMixin
 
 
@@ -152,6 +153,7 @@ class MainWindow(
     ShapeMatchingMixin,
     PatchCoreMixin,
     FastFlowMixin,
+    Defects3DMixin,
     AnomalyWindowMixin,
     QMainWindow,
 ):
@@ -239,6 +241,7 @@ class MainWindow(
             "patchcore": False,
             "fastflow": False,
             "cad": False,
+            "defeitos3d": False,
         }
         self.chk_inspection_enabled: dict[str, QCheckBox] = {}
         self._patchcore_worker: PatchCoreTrainingWorker | None = None
@@ -994,6 +997,7 @@ class MainWindow(
         if self._fastflow_worker is not None:
             self._fastflow_worker.cancelled.set()
             self._fastflow_worker.wait()
+        self._stop_defects3d_worker()
         self._release_cameras()
         genicam_system().reset()
         close_communication_handles(self)
