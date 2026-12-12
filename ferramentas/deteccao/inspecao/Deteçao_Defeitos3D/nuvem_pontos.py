@@ -44,6 +44,14 @@ preenchidos pelo vizinho); a gaussiana torna cada defeito numa mancha
 contínua. Serve só para mostrar e avaliar a localização (AUPRO): a
 segmentação, as medidas e a decisão usam o z original da grelha.
 
+Píxeis sem medição dentro da peça: onde falta material (um corte) o sensor
+muitas vezes não mede nada, e esses píxeis ficariam a 0 (nos cortes do
+teste, 29–67 % da máscara do defeito). Antes da gaussiana, os píxeis sem
+ponto que ficam DENTRO do fecho morfológico [SERRA] da zona com pontos
+(dilatação seguida de erosão, quadrado de 2·10 + 1 píxeis; operações do
+programa) recebem o maior valor da vizinhança do mesmo tamanho. Fora do
+fecho (fundo à volta da peça) nada muda.
+
 [PLY] G. Turk, «The PLY Polygon File Format», Stanford University, 1994.
 [HZ]  R. Hartley, A. Zisserman, *Multiple View Geometry in Computer Vision*,
       2.ª ed., Cambridge University Press, 2003, 6.1 (câmara pinhole).
@@ -51,6 +59,8 @@ segmentação, as medidas e a decisão usam o z original da grelha.
       (PatchCore), CVPR 2022 (mapa de anomalia suavizado, gaussiana σ = 4).
 [BTF] E. Horwitz, Y. Hoshen, «Back to the Feature: Classical 3D Features are
       (Almost) All You Need for 3D Anomaly Detection», CVPRW 2023.
+[SERRA] J. Serra, *Image Analysis and Mathematical Morphology*, Academic
+      Press, 1982 (fecho = dilatação seguida de erosão).
 """
 from __future__ import annotations
 
@@ -70,6 +80,7 @@ from ferramentas.tratamento_de_imagem.filtro_gaussiano import gaussian_filter
 BASE_RANSAC_MM = 1.0          # inliers do RANSAC do plano da base
 POINT_CLOUD_SUFFIXES = (".ply",)
 ANOMALY_SIGMA_PX = 4.0        # gaussiana do mapa de anomalia na imagem [PC, BTF]
+ANOMALY_CLOSE_PX = 10         # raio do fecho que preenche píxeis sem medição na peça [SERRA]
 INTRINSICS_COMMENT = "intrinsecos"   # comment intrinsecos fx fy cx cy largura altura
 
 _PLY_TYPES = {
@@ -321,13 +332,29 @@ def grid_to_image(height_map: HeightMap, grid: np.ndarray, fill_px: int = 3) -> 
     return image
 
 
-def anomaly_image(height_map: HeightMap, grid: np.ndarray,
-                  sigma_px: float = ANOMALY_SIGMA_PX) -> np.ndarray | None:
+def _fill_inside_part(height_map: HeightMap, image: np.ndarray, close_px: int) -> np.ndarray:
+    """Píxeis sem ponto dentro do fecho [SERRA] da zona com pontos (quadrado
+    de 2·`close_px` + 1) → maior valor da vizinhança do mesmo tamanho."""
+    covered = grid_to_image(height_map, np.ones(height_map.shape, np.float64)) > 0
+    size = 2 * int(close_px) + 1
+    mask = cv2.merge([covered.astype(np.float32)] * 3)
+    mask = apply_morphology(mask, MORPH_DILATE, size, 1)
+    closed = apply_morphology(mask, MORPH_ERODE, size, 1)[..., 0] > 0.5
+    spread = apply_morphology(cv2.merge([image] * 3), MORPH_DILATE, size, 1)[..., 0]
+    return np.where(closed & ~covered, spread, image)
+
+
+def anomaly_image(height_map: HeightMap, grid: np.ndarray, sigma_px: float = ANOMALY_SIGMA_PX,
+                  close_px: int = ANOMALY_CLOSE_PX) -> np.ndarray | None:
     """Mapa de anomalia na imagem RGB (passo de saída): ``grid_to_image`` do
-    |z| e filtro gaussiano do programa com σ = `sigma_px` píxeis [PC, BTF]
-    (máscara de 2·⌈4σ⌉ + 1 píxeis). Só para visualização e AUPRO; não entra
-    na segmentação nem na decisão. None sem os parâmetros da câmara."""
+    |z|, píxeis sem medição dentro da peça preenchidos pelo fecho de
+    `close_px` píxeis [SERRA] e filtro gaussiano do programa com σ =
+    `sigma_px` píxeis [PC, BTF] (máscara de 2·⌈4σ⌉ + 1 píxeis). Só para
+    visualização e AUPRO; não entra na segmentação nem na decisão. None sem
+    os parâmetros da câmara."""
     image = grid_to_image(height_map, grid)
+    if image is not None and close_px > 0:
+        image = _fill_inside_part(height_map, image, close_px)
     if image is None or sigma_px <= 0:
         return image
     size = 2 * int(np.ceil(4.0 * sigma_px)) + 1

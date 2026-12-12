@@ -9,6 +9,8 @@ artigo (Relatorio_Defeitos_3D.pdf, secção 3):
     4  Registo .............. registo.py              (só modelo B)
     5  Modelo de normalidade  modelo_normalidade.py   (A: plano, B: estatístico)
                               modelo_aprendido.py     (C: PatchCore, opcional)
+                              modelo_pose_livre.py    (D: pose livre, registo 6D)
+                              modelo_vistas.py        (N1: vistas + ResNet, sobre o D)
     6  Mapa de desvio ....... mapa_desvio.py          (d em mm, z = d/σ)
     7  Segmentação .......... segmentacao_defeitos.py (histerese + regiões)
     8  Caracterização ....... caracterizacao.py       (área, desvio, volume, U)
@@ -94,6 +96,8 @@ class DetectionSettings:
     gaussian_sigma_px: float = 0.0          # 0 = sem suavização gaussiana
     # Etapa 5 – modelo C (aprendido), opcional, a juntar ao A ou ao B
     learned: LearnedModel | None = None
+    # Etapa 5 – modelo de vistas (N1), opcional, sobre o modelo D
+    views: object | None = None
     # Etapa 7 – segmentação
     segmentation: SegmentationSettings = field(default_factory=SegmentationSettings)
     # Etapa 8 – incerteza do registo (mm), da validação do registo
@@ -168,6 +172,19 @@ def train_learned(good_parts: list[HeightMap], base_model, settings: DetectionSe
     return settings.learned
 
 
+def train_views(free_pose_model: FreePoseModel, views: int, settings: DetectionSettings,
+                progress=None):
+    """Etapa 5 (N1): bancos de memória das vistas das peças boas do modelo D
+    (modelo_vistas; precisa de PyTorch). Fica em `settings.views`."""
+    from ferramentas.deteccao.inspecao.Deteçao_Defeitos3D.modelo_vistas import (  # noqa: PLC0415
+        train_view_model,
+    )
+    if not isinstance(free_pose_model, FreePoseModel):
+        raise ValueError("O modelo de vistas (N1) precisa do modelo de pose livre (D).")
+    settings.views = train_view_model(free_pose_model, views, progress)
+    return settings.views
+
+
 def inspect_part(
     height_map: HeightMap,
     model: PlaneModel | StatisticalModel,
@@ -181,6 +198,11 @@ def inspect_part(
     if settings.learned is not None:
         deviation.z_learned = learned_z(settings.learned, deviation.d,
                                         settings.segmentation.k_high)
+    if settings.views is not None:
+        from ferramentas.deteccao.inspecao.Deteçao_Defeitos3D.modelo_vistas import (  # noqa: PLC0415
+            views_z,
+        )
+        deviation.z_views = views_z(settings.views, deviation, settings.segmentation.k_high)
     spec = settings.specification
     mask, blobs = defect_regions(deviation, settings.segmentation)          # 7
     defects = characterize(deviation, blobs, settings.registration_uncertainty,

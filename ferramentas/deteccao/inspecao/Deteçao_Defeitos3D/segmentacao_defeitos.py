@@ -32,6 +32,13 @@ from ferramentas.operacoes_de_imagem.dilatacao_erosao import (
 from ferramentas.deteccao.inspecao.Deteçao_Defeitos3D.mapa_desvio import DeviationMap
 
 
+# Área mínima por omissão da linha find_defects_3d (app) e da avaliação no
+# MVTec 3D-AD (mm²): um único ponto com 30σ numa aresta é quase sempre um
+# píxel misto, não um defeito. O valor da classe (0,05) é o dos dados
+# sintéticos da demonstração (grelha de 0,05 mm).
+MIN_AREA_MM2 = 0.5
+
+
 @dataclass
 class SegmentationSettings:
     """Limiares da segmentação (valores iniciais; escolher k_high com peças
@@ -81,6 +88,12 @@ def defect_mask(deviation: DeviationMap, settings: SegmentationSettings,
         learned = np.nan_to_num(deviation.z_learned, nan=0.0) >= settings.k_high
         strong |= learned
         weak |= learned
+    if deviation.z_views is not None:
+        # Modelo de vistas (N1): como o modelo C (mapa de 1/8 da resolução
+        # da imagem renderizada), só com o limiar alto.
+        views = np.nan_to_num(deviation.z_views, nan=0.0) >= settings.k_high
+        strong |= views
+        weak |= views
     if exclusion is not None:
         strong &= ~exclusion
         weak &= ~exclusion

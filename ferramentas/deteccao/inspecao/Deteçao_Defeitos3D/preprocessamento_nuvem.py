@@ -29,12 +29,16 @@ a ligação ponto ↔ píxel da imagem RGB nunca se perder):
    μ + α·s (μ, s da distribuição de todos os pontos). Equivalente ao
    ``StatisticalOutlierRemoval`` do PCL e ao ``remove_statistical_outlier``
    do Open3D.
-5. **Peça = maior grupo euclidiano** [RUSU09]: dois pontos ficam no mesmo
-   grupo se estiverem a menos de `radius` (por omissão 3× o espaçamento
-   mediano da nuvem); componentes ligadas do grafo de vizinhança. Fica o grupo
-   com MAIOR VOLUME acima da mesa (Σ altura × área por ponto): restos da mesa
-   ou da espuma podem ter muitos pontos mas pouca altura (como no
-   ``modelo_pose_livre.part_region``).
+5. **Peça = grupos euclidianos de maior volume** [RUSU09]: dois pontos
+   ficam no mesmo grupo se estiverem a menos de `radius` (por omissão 3× o
+   espaçamento mediano da nuvem); componentes ligadas do grafo de
+   vizinhança. O volume de cada grupo é Σ altura acima da mesa (× área por
+   ponto, ~ constante): restos da mesa ou da espuma podem ter muitos pontos
+   mas pouca altura. Ficam todos os grupos com volume ≥
+   ``modelo_pose_livre.PART_VOLUME_FRACTION`` (25 %) do MAIOR — a mesma
+   regra do ``part_region`` na grelha: uma peça partida por uma faixa sem
+   pontos (sombra, reflexo) tem duas metades grandes, e só a maior cortava a
+   peça (retificado a 11/12/2026).
 6. **Pontos mistos (rasantes)** [TANG07]: numa descontinuidade de
    profundidade (a silhueta da peça sobre a mesa) a câmara devolve pontos
    entre as duas superfícies, alinhados com o raio de visão — formam um
@@ -74,6 +78,7 @@ from ferramentas.deteccao.inspecao.Deteçao_Defeitos3D.ajuste_plano import Plane
 from ferramentas.deteccao.inspecao.Deteçao_Defeitos3D.mapa_alturas import HeightMap
 from ferramentas.deteccao.inspecao.Deteçao_Defeitos3D import nuvem_pontos
 from ferramentas.deteccao.inspecao.Deteçao_Defeitos3D.registo_livre import estimate_normals
+from ferramentas.deteccao.inspecao.Deteçao_Defeitos3D.modelo_pose_livre import PART_VOLUME_FRACTION
 
 # ---------------------------------------------------------------------------
 # Parâmetros (escolha nossa; os valores típicos são os das fontes)
@@ -152,10 +157,12 @@ def point_spacing(points: np.ndarray) -> float:
     return float(np.median(distance[:, 1]))
 
 
-def largest_volume_cluster(points: np.ndarray, heights: np.ndarray, radius: float) -> np.ndarray:
+def largest_volume_cluster(points: np.ndarray, heights: np.ndarray, radius: float,
+                           fraction: float = PART_VOLUME_FRACTION) -> np.ndarray:
     """Passo 5 [RUSU09]: componentes ligadas do grafo «a menos de `radius`»;
-    devolve a máscara do grupo com maior Σ altura (volume acima da mesa por
-    unidade de área de cada ponto, que é ~ constante na mesma peça)."""
+    devolve a máscara dos grupos com Σ altura (volume acima da mesa por
+    unidade de área de cada ponto, que é ~ constante na mesma peça) de pelo
+    menos `fraction` da do maior grupo."""
     if len(points) == 0:
         return np.zeros(0, bool)
     pairs = cKDTree(points).query_pairs(radius, output_type="ndarray")
@@ -163,7 +170,7 @@ def largest_volume_cluster(points: np.ndarray, heights: np.ndarray, radius: floa
                        shape=(len(points), len(points)))
     count, labels = connected_components(graph, directed=False)
     volume = np.bincount(labels, weights=np.maximum(heights, 0.0), minlength=count)
-    return labels == int(np.argmax(volume))
+    return volume[labels] >= fraction * volume.max()
 
 
 def preprocess_cloud(points: np.ndarray, min_height: float = 0.0,

@@ -11,6 +11,7 @@ A aba só escreve o código; o algoritmo
 
     * Inspeção (defeitos3d)
     train_defects_3d ('pasta_treino', 'pose_livre', 0.15, 0.25, 0.25, 3)
+    train_views_3d (3)
     find_defects_3d (Image, 5, 3, 0.02, 0.5, 1, Defects3D, NumDefects3D,
                      MaxDeviation3D, Defects3DOk)
 
@@ -21,6 +22,12 @@ A aba só escreve o código; o algoritmo
   Dy = grelha do mapa de alturas (mm/píxel); AlturaMinima = os pontos a menos
   disso da base (mesa) saem. Só é treinado aqui, no Run (a aba não tem botão
   de treino); já treinado com os mesmos dados → não treina de novo.
+* ``train_views_3d`` (só com 'pose_livre', opcional): modelo de vistas
+  (N1) — a nuvem de cada peça boa desenhada em 1, 3 ou 6 vistas, as
+  características de uma ResNet congelada em dois bancos de memória — com o
+  desvio e a forma, e só a imagem —, notas juntas pela média normalizada
+  (modelo_vistas). Treinado aqui, no Run, depois do
+  train_defects_3d; sem esta linha o find_defects_3d não usa o N1.
 * ``find_defects_3d``: a peça é a imagem dada (a sua nuvem é o .ply com o
   mesmo nome) — ou um mapa lido à mão com ``read_height_map``. k alto, k
   baixo, desvio mínimo (mm), área mínima (mm²) e desvio máximo admissível
@@ -57,7 +64,8 @@ from interface_usuario.outros.comum.estilo_paineis import (
 )
 
 METHOD = "defeitos3d"
-DEFECTS3D_OPERATORS = ("read_height_map", "train_defects_3d", "find_defects_3d",
+DEFECTS3D_OPERATORS = ("read_height_map", "train_defects_3d", "train_views_3d",
+                       "find_defects_3d",
                        "dev_display_training_3d", "dev_display_defects_3d",
                        "dev_display_point_cloud_3d")
 TRAINING_WINDOW_TITLE = "Peças boas aprendidas (3D)"
@@ -73,6 +81,14 @@ MODEL_KINDS = {
     "aprendido": "Estatístico + PatchCore (C)",
     "pose_livre": "Pose livre, registo 6D (D)",
 }
+# Modelo de vistas (N1, só com a pose livre): nº de vistas -> texto da aba.
+VIEW_CHOICES = {
+    0: "Sem vistas (só geometria)",
+    1: "1 vista",
+    3: "3 vistas",
+    6: "6 vistas",
+}
+DEFAULT_VIEWS = 3
 HEIGHT_MAP_SUFFIXES = (".ply", ".npy", ".npz", ".tif", ".tiff", ".png")
 POINT_CLOUD_SUFFIX = ".ply"
 # Dx/Dy têm de ser pelo menos esta fração do espaçamento dos pontos da nuvem.
@@ -89,6 +105,7 @@ _USAGE = {
     "train_defects_3d": ("Uso: train_defects_3d ('pasta de treino', "
                          "'plano'|'estatistico'|'aprendido'|'pose_livre', SigmaSensor, "
                          "Dx, Dy, AlturaMinima)."),
+    "train_views_3d": "Uso: train_views_3d (Vistas) (1, 3 ou 6; depois do train_defects_3d 'pose_livre').",
     "dev_display_training_3d": "Uso: dev_display_training_3d ().",
     "dev_display_defects_3d": "Uso: dev_display_defects_3d ().",
     "dev_display_point_cloud_3d": "Uso: dev_display_point_cloud_3d ().",
@@ -123,13 +140,21 @@ def _is_number(value) -> bool:
 
 def read_height_map_file(path: str | Path, dx: float, dy: float, min_height: float = 0.0):
     """Mapa de alturas de um ficheiro. Uma nuvem de pontos (.ply, mm) é
-    convertida com a grelha dx × dy, sem os pontos a menos de `min_height`
-    mm da base; o .npz guarda a sua própria grelha."""
+    primeiro limpa NA NUVEM (``preprocessamento_nuvem``: pontos inválidos,
+    mesa, outliers, maior grupo, pontos mistos; a mesa sai a `min_height` mm,
+    ou a 4σ do seu ruído se `min_height` = 0) e só depois convertida com a
+    grelha dx × dy; o .npz guarda a sua própria grelha."""
     _main, mapa_alturas, _vis = _algorithm()
     path = Path(path)
     if path.suffix.lower() == ".npz":
         return mapa_alturas.load_height_map(path)
-    height_map = mapa_alturas.read_height_map(path, dx, dy, min_height=min_height)
+    if path.suffix.lower() == ".ply":
+        from ferramentas.deteccao.inspecao.Deteçao_Defeitos3D import (  # noqa: PLC0415
+            preprocessamento_nuvem,
+        )
+        height_map = preprocessamento_nuvem.read_filtered_height_map(path, dx, dy, min_height)
+    else:
+        height_map = mapa_alturas.read_height_map(path, dx, dy, min_height=min_height)
     height_map.metadata["altura_minima"] = float(min_height)
     _check_grid_spacing(height_map, path)
     return height_map
@@ -242,8 +267,9 @@ def train_defects3d(folder: str, kind: str, sigma: float, dx: float, dy: float,
     from ferramentas.deteccao.inspecao.Deteçao_Defeitos3D.modelo_pose_livre import (  # noqa: PLC0415
         background_settings,
     )
-    extra = background_settings(sigma) if kind == "pose_livre" else {}
-    settings = main.DetectionSettings(sigma_sensor=sigma, **extra)
+    from ferramentas.deteccao.inspecao.Deteçao_Defeitos3D.preprocessamento_nuvem import (  # noqa: PLC0415
+        grid_settings,
+    )
     if kind == "plano":
         return Defects3DModel(key, kind, main.PlaneModel(sigma_sensor=sigma))
     if not folder or not Path(folder).is_dir():
@@ -252,6 +278,13 @@ def train_defects3d(folder: str, kind: str, sigma: float, dx: float, dy: float,
         MIN_GOOD_PARTS,
     )
     files = good_part_files(folder)
+    # Nuvens (.ply) chegam já limpas (sem mesa): a grelha não volta a ser
+    # limpa. Mapas (.npz, imagens) ainda trazem a base: o modelo D separa-a.
+    extra = {}
+    if kind == "pose_livre":
+        clouds = bool(files) and all(Path(f).suffix.lower() == ".ply" for f in files)
+        extra = grid_settings() if clouds else background_settings(sigma)
+    settings = main.DetectionSettings(sigma_sensor=sigma, **extra)
     if len(files) < MIN_GOOD_PARTS:
         raise ValueError(
             f"train_defects_3d: o modelo {kind} precisa de pelo menos "
@@ -264,14 +297,52 @@ def train_defects3d(folder: str, kind: str, sigma: float, dx: float, dy: float,
         if progress is not None:
             progress(number, steps)
     if kind == "pose_livre":
-        model = main.train_free_pose(
-            parts, settings,
-            progress=None if progress is None else
-            (lambda done, _total: progress(len(files) + done, steps)))
+        registration_progress = (None if progress is None else
+                                 (lambda done, _total: progress(len(files) + done, steps)))
+        if clouds:
+            # Nuvens já limpas (passo 1 na nuvem): treina-se direto, sem a
+            # limpeza da grelha nem a segunda separação da base.
+            from ferramentas.deteccao.inspecao.Deteçao_Defeitos3D.modelo_pose_livre import (  # noqa: PLC0415
+                train_free_pose_model,
+            )
+            model = train_free_pose_model(parts, sigma, progress=registration_progress)
+        else:
+            model = main.train_free_pose(parts, settings, progress=registration_progress)
         return Defects3DModel(key, kind, model, None, len(parts), extra, list(files))
     model = main.train_model(parts, settings)
     learned = main.train_learned(parts, model, settings) if kind == "aprendido" else None
     return Defects3DModel(key, kind, model, learned, len(parts), paths=list(files))
+
+
+def train_views3d(trained: Defects3DModel, views: int, progress=None):
+    """Treina o modelo de vistas (N1) sobre o modelo D já treinado (corre na
+    thread do treino). Devolve o ViewModel."""
+    main, _maps, _vis = _algorithm()
+    if trained is None or trained.kind != "pose_livre":
+        raise ValueError("train_views_3d: precisa do modelo 'pose_livre' "
+                         "(train_defects_3d antes).")
+    settings = main.DetectionSettings(sigma_sensor=trained.key[2], **trained.settings)
+    return main.train_views(trained.model, views, settings, progress)
+
+
+class Defects3DViewsWorker(QThread):
+    """Thread que treina o modelo de vistas sem bloquear a interface."""
+    progress = Signal(int, int)
+    trained = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, trained: Defects3DModel, views: int):
+        super().__init__()
+        self.arguments = (trained, views)
+        self.cancelled = threading.Event()
+
+    def run(self):
+        try:
+            model = train_views3d(*self.arguments, progress=self.progress.emit)
+        except Exception as exc:        # noqa: BLE001 — a mensagem vai para a aba
+            self.failed.emit(str(exc))
+            return
+        self.trained.emit((self.arguments[0].key, self.arguments[1], model))
 
 
 class Defects3DTrainingWorker(QThread):
@@ -307,6 +378,10 @@ class Defects3DMixin:
         tolerância."""
         self.defects3d_height_maps = {}
         self.defects3d_model = None
+        # Modelo de vistas (N1): (chave do modelo D, nº de vistas, ViewModel);
+        # só é usado no Run em que a linha train_views_3d correu.
+        self.defects3d_views = None
+        self._defects3d_views_active = None
         self.defects3d_result = None
         self._defects3d_worker = None
         self._defects3d_training_window = None
@@ -343,6 +418,15 @@ class Defects3DMixin:
         self.spin_defects3d_sigma = self._defects3d_spin(0.0001, 10.0, 0.15, 4, " mm")
         self.spin_defects3d_sigma.setToolTip("Ruído do sensor (desvio-padrão), medido na calibração.")
         model.addRow("σ do sensor:", self.spin_defects3d_sigma)
+        self.cmb_defects3d_views = QComboBox()
+        self.cmb_defects3d_views.addItems(list(VIEW_CHOICES.values()))
+        self.cmb_defects3d_views.setCurrentIndex(list(VIEW_CHOICES).index(DEFAULT_VIEWS))
+        self.cmb_defects3d_views.setToolTip(
+            "Só na pose livre: a nuvem de cada peça é desenhada nestas vistas e uma "
+            "ResNet congelada compara a aparência de cada zona, junta ao desvio e à "
+            "forma, com as peças boas (train_views_3d; precisa de PyTorch).")
+        self.cmb_defects3d_views.currentIndexChanged.connect(self._update_program)
+        model.addRow("Vistas (N1):", self.cmb_defects3d_views)
         # O mesmo botão do PatchCore/FastFlow: só escolhe a pasta e escreve
         # train_defects_3d ('pasta', ...) no programa; o treino corre no Run.
         self.defects3d_folder = ""
@@ -359,7 +443,10 @@ class Defects3DMixin:
         self.spin_defects3d_k_high = self._defects3d_spin(0.5, 50.0, 5.0, 2, " σ")
         self.spin_defects3d_k_low = self._defects3d_spin(0.5, 50.0, 3.0, 2, " σ")
         self.spin_defects3d_d_min = self._defects3d_spin(0.0, 100.0, 0.02, 4, " mm")
-        self.spin_defects3d_area = self._defects3d_spin(0.0, 10000.0, 0.5, 4, " mm²")
+        from ferramentas.deteccao.inspecao.Deteçao_Defeitos3D.segmentacao_defeitos import (  # noqa: PLC0415
+            MIN_AREA_MM2,
+        )
+        self.spin_defects3d_area = self._defects3d_spin(0.0, 10000.0, MIN_AREA_MM2, 4, " mm²")
         self.spin_defects3d_area.setToolTip(
             "Regiões mais pequenas do que isto (área projetada no mapa) não são "
             "defeitos. Tem de ser maior do que uma célula (Dx × Dy), senão não filtra.")
@@ -379,6 +466,7 @@ class Defects3DMixin:
         self._inspection_status_labels[METHOD].setText(
             "Escolhe a pasta de treino e abre a imagem da peça; o código corre no Run.")
         self.btn_defects3d_train.setEnabled(self.defects3d_kind() != "plano")
+        self.cmb_defects3d_views.setEnabled(self.defects3d_kind() == "pose_livre")
         return page
 
     def _defects3d_spin(self, low, high, value, decimals, suffix) -> QDoubleSpinBox:
@@ -394,9 +482,13 @@ class Defects3DMixin:
     def defects3d_kind(self) -> str:
         return list(MODEL_KINDS)[max(0, self.cmb_defects3d_model.currentIndex())]
 
+    def defects3d_views_count(self) -> int:
+        return list(VIEW_CHOICES)[max(0, self.cmb_defects3d_views.currentIndex())]
+
     def _on_defects3d_model_changed(self, *_):
         uses_parts = self.defects3d_kind() != "plano"
         self.btn_defects3d_train.setEnabled(uses_parts)
+        self.cmb_defects3d_views.setEnabled(self.defects3d_kind() == "pose_livre")
         self._update_program()
 
     def _choose_defects3d_folder(self):
@@ -440,6 +532,27 @@ class Defects3DMixin:
         worker.finished.connect(self._on_defects3d_worker_finished)
         self.lbl_defeitos3d_training.setText(f"A treinar o modelo {kind}…")
         worker.start()
+
+    def _train_defects3d_views(self, views: int):
+        """Treina o N1 numa thread (só chamado pelo Run, linha train_views_3d)."""
+        if self._defects3d_training_running():
+            return
+        worker = Defects3DViewsWorker(self.defects3d_model, views)
+        self._defects3d_worker = worker
+        worker.progress.connect(
+            lambda done, total: self.statusBar().showMessage(
+                f"train_views_3d: a treinar o modelo de vistas — {done}/{total} passos "
+                f"({100 * done // max(total, 1)} %)."))
+        worker.trained.connect(self._on_defects3d_views_trained)
+        worker.failed.connect(self._on_defects3d_training_failed)
+        worker.finished.connect(self._on_defects3d_worker_finished)
+        self.lbl_defeitos3d_training.setText(f"A treinar o modelo de vistas ({views})…")
+        worker.start()
+
+    def _on_defects3d_views_trained(self, trained):
+        self.defects3d_views = trained
+        self.lbl_defeitos3d_training.setText(
+            f"Modelo de vistas treinado ({trained[1]} vistas, {trained[2].parts} peças boas).")
 
     def _on_defects3d_trained(self, model: Defects3DModel):
         self.defects3d_model = model
@@ -628,6 +741,32 @@ class Defects3DMixin:
                 f"train_defects_3d: o treino não terminou "
                 f"({self.lbl_defeitos3d_training.text()})")
 
+    def run_script_defects3d_views(self, views: int):
+        """train_views_3d no Run: treina o N1 sobre o modelo D (ou nada, se
+        já está treinado com o mesmo modelo e as mesmas vistas) e só passa à
+        linha seguinte quando acaba. O find_defects_3d deste Run passa a
+        usá-lo."""
+        trained = self.defects3d_model
+        if trained is None or trained.kind != "pose_livre":
+            raise ValueError("train_views_3d: precisa do modelo 'pose_livre' "
+                             "(train_defects_3d antes).")
+        key = (trained.key, views)
+        current = self.defects3d_views
+        if current is None or current[:2] != key:
+            if not self._defects3d_training_running():
+                self.defects3d_views = None
+                self._train_defects3d_views(views)
+            while self._defects3d_training_running():
+                self.process_script_events()        # Stop continua a funcionar
+                QThread.msleep(20)
+            QApplication.processEvents()            # entrega o modelo treinado
+            current = self.defects3d_views
+            if current is None or current[:2] != key:
+                raise ValueError(
+                    f"train_views_3d: o treino não terminou "
+                    f"({self.lbl_defeitos3d_training.text()})")
+        self._defects3d_views_active = current
+
     def _defects3d_height_map(self, name: str):
         """Mapa de alturas da peça `name`: um mapa do read_height_map ou a
         nuvem da imagem aberta `name` (com a grelha do modelo treinado).
@@ -683,9 +822,11 @@ class Defects3DMixin:
                 f"píxeis e o modelo {model.mean.shape[1]}×{model.mean.shape[0]} (o modelo "
                 f"{trained.kind} precisa das peças sempre na mesma posição; em qualquer "
                 "posição usa 'pose_livre').")
+        views = self.__dict__.get("_defects3d_views_active")
         settings = main.DetectionSettings(
             sigma_sensor=trained.key[2],
             learned=trained.learned,
+            views=views[2] if views is not None and views[0] == trained.key else None,
             segmentation=SegmentationSettings(
                 k_high=k_high, k_low=k_low, d_min=d_min, min_area_mm2=area),
             specification=Specification(zones={"Peca": ZoneTolerance(max_deviation=max_dev)}),
@@ -826,7 +967,9 @@ class Defects3DMixin:
 
     # ---------- janelas do resultado (dev_display_defects_3d / _point_cloud_3d) ----------
     def reset_defects3d_history(self):
-        """Início de um Run: esquecem-se os resultados mostrados no anterior."""
+        """Início de um Run: esquecem-se os resultados mostrados no anterior
+        (e o N1 só volta a contar quando a linha train_views_3d correr)."""
+        self._defects3d_views_active = None
         self._defects3d_current = None
         self._defects3d_view = {"entries": [], "index": -1}
 
@@ -1088,9 +1231,14 @@ class Defects3DMixin:
             colorbar = ColorBar(k_low, peak, "Desvio (σ)", jet_stops(0.35))
         window.views[0].set_cloud(points, colors)
         window.views[0].set_colorbar(colorbar)
-        min_height = float(entry["height_map"].metadata.get("altura_minima", 0.0))
+        metadata = entry["height_map"].metadata
+        min_height = float(metadata.get("altura_minima", 0.0))
+        table_margin = metadata.get("margem_mesa")
         base_line = ((f"Base retirada: pontos a menos de {min_height:g} mm dela", BLACK)
                      if min_height > 0 else
+                     (f"Base retirada na nuvem: pontos a menos de {float(table_margin):.3g} mm "
+                      "dela (4σ do ruído da mesa)", BLACK)
+                     if table_margin is not None else
                      ("Altura mínima acima da base = 0 mm: a base não foi retirada pelo "
                       "operador", ORANGE))
         out = entry.get("out_of_tolerance", result.defects)
@@ -1147,6 +1295,8 @@ def defects3d_program_lines(window, image: str = "Image") -> list[str]:
         f"{_n(window.spin_defects3d_sigma.value())}, {_n(window.spin_defects3d_dx.value())}, "
         f"{_n(window.spin_defects3d_dy.value())}, {_n(window.spin_defects3d_min_height.value())})",
     ]
+    if kind == "pose_livre" and window.defects3d_views_count():
+        lines.append(f"train_views_3d ({window.defects3d_views_count()})")
     if kind != "plano":
         lines += ["* Descomenta para ver as peças boas aprendidas noutra janela:",
                   _RunText("* dev_display_training_3d ()")]
@@ -1184,6 +1334,12 @@ def defects3d_operation(window, name: str, values: list) -> dict:
             raise ValueError("train_defects_3d: SigmaSensor, Dx e Dy são positivos e a "
                              "AlturaMinima não pode ser negativa.")
         window.run_script_defects3d_training(values[0], values[1], sigma, dx, dy, min_height)
+        return {}
+    if name == "train_views_3d":
+        if len(values) != 1 or not _is_number(values[0]) or values[0] not in VIEW_CHOICES \
+                or not values[0]:
+            raise ValueError(usage)
+        window.run_script_defects3d_views(int(values[0]))
         return {}
     if not values or not isinstance(values[0], str):
         raise ValueError(usage)
@@ -1272,6 +1428,14 @@ def defects3d_line_updates(window, original: str, edited: str, arguments: list[s
         assignments += numbers((window.spin_defects3d_sigma, window.spin_defects3d_dx,
                                 window.spin_defects3d_dy, window.spin_defects3d_min_height),
                                args[2:])
+    elif name == "train_views_3d":
+        if len(args) != 1:
+            raise ValueError(usage)
+        views = number(args[0])
+        if views is not None:
+            if views not in VIEW_CHOICES or not views:
+                raise ValueError(usage)
+            combos.append((window.cmb_defects3d_views, list(VIEW_CHOICES).index(int(views))))
     elif name == "find_defects_3d":
         if len(args) != 10 or not args[0]:
             raise ValueError(usage)

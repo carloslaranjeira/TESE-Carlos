@@ -837,6 +837,13 @@ FUNCTIONS: list[Function] = [
               P("SigmaSensor", "num", "0.15", unit="mm"),
               P("Dx", "num", "0.25", unit="mm/px"), P("Dy", "num", "0.25", unit="mm/px"),
               P("AlturaMinima", "num", "0", unit="mm")]),
+    Function("train_views_3d", "Treinar vistas 3D (N1)", "Inspeção",
+             "Só depois do train_defects_3d 'pose_livre': desenha a nuvem de cada peça "
+             "boa em 1, 3 ou 6 vistas e guarda as características de uma ResNet "
+             "congelada em dois bancos de memória: com o desvio e a forma, e só a "
+             "imagem. O find_defects_3d seguinte compara cada zona da peça com os dois "
+             "bancos e junta as notas pela média (precisa de PyTorch).",
+             [P("Vistas", "num", "3", help="1, 3 ou 6")]),
     Function("find_defects_3d", "Defeitos 3D", "Inspeção",
              "Identifica os defeitos da peça (sem tipo): a nuvem da imagem RGB dada "
              "(o .ply com o mesmo nome) comparada com o modelo — desvio em σ, "
@@ -928,11 +935,12 @@ FUNCTIONS: list[Function] = [
                 help="Nomes das variáveis, separados por vírgulas"),
               P("Dados", "out", "Dados")]),
     Function("write_json", "Exportar para ficheiro JSON", "Comunicação",
-             "Grava os dados (ex.: do select_variables) num ficheiro JSON, para "
-             "outro equipamento ler (ex.: uma CNC). Sem extensão, junta .json; a "
-             "pasta é criada se não existir; o ficheiro anterior é substituído.",
+             "Grava os dados (ex.: do select_variables) no ficheiro <Nome>.json "
+             "dentro da Pasta, para outro equipamento ler (ex.: uma CNC). A pasta "
+             "é criada se não existir; o ficheiro anterior é substituído.",
              [P("Dados", "expr", "Dados", help="Variável a gravar (ex.: a do select_variables)"),
-              P("Ficheiro", "file", "C:/cnc/dados.json")]),
+              P("Pasta", "file", "C:/cnc", help="Pasta onde fica o ficheiro («...» para a escolher)"),
+              P("Nome", "text", "dados", help="Nome do ficheiro (sem extensão: junta .json)")]),
     # ----- Outras -----
     Function("print", "Escrever uma mensagem", "Outras",
              "Escreve um valor na linha «Mensagem», fixa no fundo do painel Variáveis.",

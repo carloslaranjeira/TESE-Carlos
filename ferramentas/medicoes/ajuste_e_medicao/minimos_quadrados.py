@@ -20,6 +20,9 @@ nossa (estão no bloco «Parâmetros», com o valor de omissão da fonte ao lado
         distances fitting of circle, sphere, ellipse, hyperbola, and
         parabola», *Pattern Recognition* 34(12), 2001 (Gauss-Newton sobre as
         distâncias ortogonais).
+[Kanatani] K. Kanatani, «Geometric information criterion for model
+        selection», *International Journal of Computer Vision* 26(3), 1998
+        (AIC geométrico: escolha entre modelos ajustados aos mesmos pontos).
 [HALCON] Manual de referência dos operadores do HALCON (MVTec, 22.11):
         ``smooth_contours_xld``, ``segment_contours_xld``,
         ``fit_line_contour_xld``, ``fit_circle_contour_xld``,
@@ -59,12 +62,31 @@ em contornos ficam fora deste módulo):
    segmentação, nos pontos (não na flecha do arco ajustado, que num canto
    curto sai achatado).
 2b. **Um arco por canto** (``_merge_corners``): entre dois lados (retas de
-   CORNER_SIDE_LENGTH px ou mais), as primitivas do canto passam a um só
-   arco, ajustado a todos os pontos delas [Gander, Ahn], se a distância
-   máxima dos pontos ao arco for menor do que a dos pontos aos segmentos
-   que substitui — o critério do ``segment_contours_xld`` [HALCON] aplicado
-   ao canto inteiro (a segmentação só junta dois segmentos de cada vez, e
-   os vértices de Ramer caem a meio da curva).
+   CORNER_SIDE_LENGTH px ou mais, ou arcos tão longos e tão abertos que a
+   flecha fica abaixo de MaxLineDist2 — retas pelo critério de [Ramer]),
+   as primitivas do canto passam a um só arco [Gander, Ahn]. Os pontos do
+   canto são os delas mais as pontas dos lados que o ajuste robusto dos
+   lados trata como fora da reta (desvio > ClippingFactor·σ, σ robusto dos
+   lados [MVAA 3.8.1]): a curva começa onde os pontos deixam o lado, não
+   no vértice de Ramer, que cai a meio dela. Fica o arco se:
+   a) a distância máxima dos pontos ao arco for menor do que a dos pontos
+      aos segmentos que substitui — o critério do ``segment_contours_xld``
+      [HALCON] aplicado ao canto inteiro; ou
+   b) o AIC geométrico do arco for menor do que o das primitivas que
+      substitui [Kanatani]: J + 2·(N + p)·σ², J = soma dos quadrados das
+      distâncias, p = parâmetros (reta 2, arco 3). Um canto curto, cuja
+      flecha não chega a MaxLineDist2, era sempre reta pelo critério a);
+      aqui ganha o modelo que explica melhor os pontos, descontado o
+      parâmetro a mais do arco — não há peso escolhido por nós.
+   Entre duas retas o arco é o livre (centro e raio, 3 parâmetros) ou o
+   TANGENTE aos dois lados (concordância: centro na bissetriz, só o raio,
+   1 parâmetro, ajustado pela distância ortogonal [Ahn]) — o de menor AIC
+   geométrico [Kanatani]; o livre só é admissível se cortar as duas retas
+   (o vértice é a interseção [HALCON]; sem ela ficava um degrau entre a
+   reta e o arco). Um canto que já é um só arco passa só por esta escolha,
+   com os seus pontos.
+   O arco tem de virar para o mesmo lado que os lados. Os pontos que passam
+   para o arco saem dos lados.
 3. **Vértices**: interseção das primitivas vizinhas (``intersection_lines``
    / ``intersection_line_circle`` / ``intersection_circles``), a mais
    próxima do ponto onde os segmentos se tocam. Sem interseção (retas
@@ -82,7 +104,7 @@ Todas as distâncias estão em píxeis.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace as replace_field
 import math
 
 import numpy as np
@@ -836,14 +858,53 @@ def _fit_segments(points: np.ndarray, pieces, closed: bool):
     return primitives, junctions
 
 
-def _corner_arc(run: list[Primitive], ok_limit: float) -> Primitive | None:
-    """Um arco ajustado aos pontos de todo o canto (`run`: as primitivas
-    entre dois lados), ou None se não for melhor do que elas."""
-    points = np.vstack([p.points for p in run])
-    keep = np.r_[True, np.linalg.norm(np.diff(points, axis=0), axis=1) > 1e-9]
-    points = points[keep]           # a ponta de um segmento é o início do seguinte
-    if len(points) < MIN_SEGMENT_POINTS or _chord_distance(points, 0, len(points) - 1) < MAX_LINE_DIST2:
-        return None                 # critério de Ramer: é uma reta, não um canto
+def _distances(primitive: Primitive, points: np.ndarray) -> np.ndarray:
+    """Distância ortogonal com sinal dos pontos à reta ou à circunferência."""
+    if primitive.kind == "line":
+        normal = np.array([-primitive.direction[1], primitive.direction[0]])
+        return (points - primitive.point) @ normal
+    return np.linalg.norm(points - primitive.center, axis=1) - primitive.radius
+
+
+def _is_side(primitive: Primitive) -> bool:
+    """Lado de um canto: reta de CORNER_SIDE_LENGTH px ou mais, ou um arco
+    desse comprimento cuja flecha não chega a MaxLineDist2 (uma reta pelo
+    critério de [Ramer]: pontos com desvio a mais na segmentação)."""
+    if primitive.points is None or primitive.length < CORNER_SIDE_LENGTH:
+        return False
+    if primitive.kind == "line":
+        return True
+    sagitta = primitive.radius * (1.0 - math.cos(abs(primitive.sweep) / 2.0))
+    return sagitta < MAX_LINE_DIST2
+
+
+def _side_direction(primitive: Primitive) -> np.ndarray:
+    """Direção do lado no sentido do contorno."""
+    if primitive.kind == "line":
+        return primitive.direction
+    chord = primitive.points[-1] - primitive.points[0]
+    return chord / max(float(np.linalg.norm(chord)), 1e-12)
+
+
+def _corner_tail(side: Primitive, limit: float, at_end: bool) -> int:
+    """N.º de pontos da ponta do lado (o fim, ou o início) que ficam a mais
+    de `limit` do lado, seguidos e sem passar uma falha (> CLOSED_DISTANCE):
+    o princípio da curva do canto, que o ajuste robusto do lado trata como
+    fora da reta [MVAA 3.8.1]. O lado fica sempre com 2 pontos."""
+    points = side.points[::-1] if at_end else side.points
+    deviation = np.abs(_distances(side, points))
+    steps = np.linalg.norm(np.diff(points, axis=0), axis=1)
+    count = 0
+    while (count < len(points) - 2 and deviation[count] > limit
+           and steps[count] <= CLOSED_DISTANCE):
+        count += 1
+    return count
+
+
+def _corner_arc(points: np.ndarray, turn: float) -> tuple[Primitive, np.ndarray] | None:
+    """Arco ajustado aos pontos do canto (geométrico, sem pesos [Gander,
+    Ahn]) e as distâncias dos pontos a ele; None se não for um arco do canto
+    (raio de reta, ou a virar para o lado contrário ao dos lados, `turn`)."""
     try:
         center, radius, residuals = fit_circle_geometric(points)
     except (np.linalg.LinAlgError, ValueError):
@@ -851,52 +912,162 @@ def _corner_arc(run: list[Primitive], ok_limit: float) -> Primitive | None:
     span = float(np.ptp(points, axis=0).max())
     if not np.isfinite(radius) or radius > MAX_RADIUS_RATIO * max(span, 1.0):
         return None
-    if float(np.abs(residuals).max()) >= ok_limit:
+    angles = np.unwrap(np.arctan2(points[:, 1] - center[1], points[:, 0] - center[0]))
+    sweep = float(angles[-1] - angles[0])
+    if turn * sweep <= 0:
         return None
+    arc = Primitive(
+        "arc", points[0].copy(), points[-1].copy(),
+        float(np.sqrt(np.mean(residuals**2))),
+        center=center, radius=float(radius), sweep=sweep, points=points,
+    )
+    arc.start, arc.end = _project(arc, points[0]), _project(arc, points[-1])
+    return arc, residuals
+
+
+def _tangent_arc(points: np.ndarray, before: Primitive, after: Primitive,
+                 radius: float) -> tuple[Primitive, np.ndarray] | None:
+    """Arco tangente às duas retas dos lados (concordância): o centro fica
+    na bissetriz do ângulo dos lados, à distância r/sen(α/2) do vértice, e
+    só o raio é ajustado — mínimos quadrados das distâncias ortogonais dos
+    pontos à circunferência, por Gauss-Newton [Ahn], com o centro preso à
+    bissetriz. Toca nos lados sem degrau (o vértice é o ponto de tangência).
+    None se os lados forem quase paralelos ou o ajuste não convergir."""
+    d1, d2 = before.direction, after.direction
+    cross = float(d1[0] * d2[1] - d1[1] * d2[0])
+    if abs(cross) <= math.sin(math.radians(PARALLEL_ANGLE)):
+        return None
+    delta = after.point - before.point
+    vertex = before.point + ((delta[0] * d2[1] - delta[1] * d2[0]) / cross) * d1
+    bisector = d2 - d1                      # para dentro do ângulo dos lados
+    bisector = bisector / float(np.linalg.norm(bisector))
+    half = math.acos(max(-1.0, min(1.0, float(-d1 @ d2)))) / 2.0
+    scale = 1.0 / math.sin(half)            # |centro - vértice| = r·scale
+    r = float(radius)
+    for _ in range(50):
+        offset = points - (vertex + bisector * scale * r)
+        distance = np.maximum(np.linalg.norm(offset, axis=1), 1e-12)
+        residuals = distance - r
+        jacobian = -(offset @ bisector) * scale / distance - 1.0
+        step = float(jacobian @ residuals) / max(float(jacobian @ jacobian), 1e-12)
+        r -= step
+        if not np.isfinite(r) or r <= 0:
+            return None
+        if abs(step) < 1e-6:
+            break
+    center = vertex + bisector * scale * r
+    residuals = np.linalg.norm(points - center, axis=1) - r
     angles = np.unwrap(np.arctan2(points[:, 1] - center[1], points[:, 0] - center[0]))
     arc = Primitive(
         "arc", points[0].copy(), points[-1].copy(),
         float(np.sqrt(np.mean(residuals**2))),
-        center=center, radius=float(radius), sweep=float(angles[-1] - angles[0]),
-        points=points,
+        center=center, radius=r, sweep=float(angles[-1] - angles[0]), points=points,
     )
+    if cross * arc.sweep <= 0:
+        return None
     arc.start, arc.end = _project(arc, points[0]), _project(arc, points[-1])
-    return arc
+    return arc, residuals
 
 
 def _merge_corners(primitives: list[Primitive], junctions: list[np.ndarray], closed: bool):
     """2b. Um arco por canto. A segmentação junta em arco só DOIS segmentos
     de cada vez, e os vértices do polígono de Ramer caem a meio da curva:
     um canto arredondado pode ficar «arco + reta curta» ou em retas curtas.
-    Entre dois lados (retas de CORNER_SIDE_LENGTH px ou mais), as primitivas
-    do canto passam a um só arco — ajuste geométrico sem pesos aos pontos
-    delas todas [Gander, Ahn] — se a distância máxima dos pontos ao arco
-    for MENOR do que a dos pontos aos segmentos que substitui (a corda de
-    cada primitiva): o critério do segment_contours_xld [HALCON] aplicado ao
-    canto inteiro. Um canto que já é um só arco fica como está."""
+    Entre dois lados (_is_side), as primitivas do canto e as pontas dos
+    lados onde a curva já começou (_corner_tail) passam a um só arco
+    (_corner_arc) se a distância máxima dos pontos ao arco for menor do que
+    a dos pontos aos segmentos que substitui [HALCON segment_contours_xld],
+    ou se o AIC geométrico do arco for menor [Kanatani]. Entre duas retas, o
+    arco é o livre (3 parâmetros) ou o tangente aos lados (_tangent_arc, 1
+    parâmetro), o de menor AIC geométrico [Kanatani]; um canto que já é um
+    só arco também passa por esta escolha (um arco livre que não toca nos
+    lados deixa um degrau no contorno)."""
     count = len(primitives)
-    sides = [k for k, p in enumerate(primitives)
-             if p.kind == "line" and p.length >= CORNER_SIDE_LENGTH]
+    sides = [k for k, p in enumerate(primitives) if _is_side(p)]
     if len(sides) < 2:
         return primitives, junctions
+    # Ruído dos pontos (o σ robusto dos desvios aos lados [MVAA 3.8.1]).
+    sigma = _robust_scale(np.concatenate(
+        [_distances(primitives[k], primitives[k].points) for k in sides]))
+    limit = CLIPPING_FACTOR * sigma
     # Pares de lados seguidos (num contorno fechado, o último com o 1.º).
     runs = [(i, j) for i, j in zip(sides[:-1], sides[1:])]
     if closed:
         runs.append((sides[-1], sides[0] + count))
     replace: dict[int, tuple[int, Primitive]] = {}     # 1.º índice -> (n.º, arco)
+    trims: dict[int, list[int]] = {}                   # lado -> [início, fim] a tirar
+    ends: dict[int, np.ndarray] = {}                   # índice -> junção nova
     for i, j in runs:
         members = [m % count for m in range(i + 1, j)]
         run = [primitives[m] for m in members]
-        if not run or (len(run) == 1 and run[0].kind == "arc"):
+        if not run:
             continue
         if any(p.points is None or len(p.points) < 2 for p in run):
             continue
+        before, after = primitives[i % count], primitives[j % count]
+        single = len(run) == 1 and run[0].kind == "arc"
+        if single and not (before.kind == "line" and after.kind == "line"):
+            continue                    # um só arco, sem lados retos: fica
+        # Um canto que já é um só arco fica com os seus pontos (só se escolhe
+        # entre ele e o arco tangente aos lados).
+        head = 0 if single else _corner_tail(before, limit, at_end=True)
+        tail = 0 if single else _corner_tail(after, limit, at_end=False)
+        points = np.vstack([before.points[len(before.points) - head:]] * (head > 0)
+                           + [p.points for p in run] + [after.points[:tail]] * (tail > 0))
+        keep = np.r_[True, np.linalg.norm(np.diff(points, axis=0), axis=1) > 1e-9]
+        points = points[keep]           # a ponta de um segmento é o início do seguinte
+        if len(points) < MIN_SEGMENT_POINTS:
+            continue
+        d1, d2 = _side_direction(before), _side_direction(after)
+        fitted = _corner_arc(points, float(d1[0] * d2[1] - d1[1] * d2[0]))
+        if fitted is None:
+            continue
+        arc, residuals = fitted
+        parameters_arc = 3
+        if before.kind == "line" and after.kind == "line":
+            # Arco livre ou tangente aos lados: o de menor AIC geométrico. O
+            # arco livre só é admissível se cortar as duas retas: o vértice é
+            # a interseção (intersection_line_circle [HALCON]); sem ela fica
+            # um degrau entre a reta e o arco.
+            tangent = _tangent_arc(points, before, after, arc.radius)
+            meets = all(
+                abs(float((arc.center - side.point) @ np.array([-side.direction[1], side.direction[0]])))
+                <= arc.radius + TANGENT_TOLERANCE
+                for side in (before, after))
+            if tangent is not None and (not meets or (
+                    float(np.sum(tangent[1] ** 2)) + 2 * 1 * sigma**2
+                    <= float(np.sum(residuals**2)) + 2 * 3 * sigma**2)):
+                (arc, residuals), parameters_arc = tangent, 1
+        # a) distância máxima: a dos pontos aos segmentos (corda de cada
+        #    primitiva; as pontas dos lados, ao lado).
         polygon = max(_chord_distance(p.points, 0, len(p.points) - 1) for p in run)
-        arc = _corner_arc(run, polygon)
-        if arc is not None:
-            replace[members[0]] = (len(members), arc)
+        if head:
+            polygon = max(polygon, float(np.abs(_distances(before, before.points[-head:])).max()))
+        if tail:
+            polygon = max(polygon, float(np.abs(_distances(after, after.points[:tail])).max()))
+        # b) AIC geométrico: J + 2·(N + p)·σ² (o termo de N é igual nos dois).
+        squares = sum(float(np.sum(_distances(p, p.points) ** 2)) for p in run)
+        squares += float(np.sum(_distances(before, before.points[len(before.points) - head:]) ** 2)) if head else 0.0
+        squares += float(np.sum(_distances(after, after.points[:tail]) ** 2)) if tail else 0.0
+        parameters = sum(2 if p.kind == "line" else 3 for p in run)
+        arc_aic = float(np.sum(residuals**2)) + 2 * parameters_arc * sigma**2
+        pieces_aic = squares + 2 * parameters * sigma**2
+        if not (float(np.abs(residuals).max()) < polygon or arc_aic < pieces_aic):
+            continue
+        replace[members[0]] = (len(members), arc)
+        trims.setdefault(i % count, [0, 0])[1] += head
+        trims.setdefault(j % count, [0, 0])[0] += tail
+        ends[members[0]] = points[0]
+        ends[j % count] = points[-1]
     if not replace:
         return primitives, junctions
+    primitives = list(primitives)
+    for k, (front, back) in trims.items():
+        side = primitives[k]
+        if front + back and len(side.points) - front - back >= 2:
+            side = replace_field(side, points=side.points[front:len(side.points) - back])
+            side.start, side.end = _project(side, side.points[0]), _project(side, side.points[-1])
+            primitives[k] = side
     skip: set[int] = set()
     for first, (size, _arc) in replace.items():
         skip.update((first + d) % count for d in range(1, size))
@@ -904,11 +1075,9 @@ def _merge_corners(primitives: list[Primitive], junctions: list[np.ndarray], clo
     for k in range(count):
         if k in skip:
             continue
-        if k in replace:
-            new_primitives.append(replace[k][1])
-        else:
-            new_primitives.append(primitives[k])
-        new_junctions.append(junctions[k])
+        new_primitives.append(replace[k][1] if k in replace else primitives[k])
+        # A junção passa a ser onde os pontos do arco começam / acabam.
+        new_junctions.append(ends.get(k, junctions[k]))
     return new_primitives, new_junctions
 
 

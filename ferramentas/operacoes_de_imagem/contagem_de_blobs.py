@@ -341,8 +341,19 @@ PIECE_OVERLAP = 2.0
 
 def _distance_to_primitive(primitive, q: np.ndarray) -> float:
     """Distância de q ao troço da primitiva (reta: o segmento entre os
-    vértices; arco: a circunferência)."""
+    vértices; arco: o arco entre os vértices — fora dele, o vértice mais
+    perto; a circunferência inteira passaria junto aos lados vizinhos)."""
     if primitive.kind == "arc":
+        sweep = float(primitive.sweep)
+        if abs(sweep) < 2 * math.pi:
+            start = primitive.start - primitive.center
+            begin = math.atan2(float(start[1]), float(start[0]))
+            offset = q - primitive.center
+            angle = math.atan2(float(offset[1]), float(offset[0])) - begin
+            angle = angle % (2 * math.pi) if sweep > 0 else (-angle) % (2 * math.pi)
+            if angle > abs(sweep):
+                return min(float(np.linalg.norm(q - primitive.start)),
+                           float(np.linalg.norm(q - primitive.end)))
         return abs(float(np.linalg.norm(q - primitive.center)) - float(primitive.radius))
     a, b = primitive.start, primitive.end
     ab = b - a

@@ -7,9 +7,9 @@ Duas funções do programa (Run):
         Dados = {'CentroidRow': ..., 'CentroidColumn': ...} — o último
         argumento é a variável de saída; os outros são as variáveis a enviar.
 
-    write_json (Dados, 'C:/cnc/centroides.json')
-        Grava Dados no ficheiro (cria a pasta se não existir; substitui o
-        ficheiro anterior).
+    write_json (Dados, 'C:/cnc', 'centroides')
+        Grava Dados no ficheiro centroides.json dentro da pasta C:/cnc (cria a
+        pasta se não existir; substitui o ficheiro anterior).
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ import tempfile
 from pathlib import Path
 
 SELECT_USAGE = "select_variables (Variavel1, Variavel2, ..., Dados)"
-WRITE_USAGE = "write_json (Dados, Ficheiro)"
+WRITE_USAGE = "write_json (Dados, Pasta, Nome)"
 
 
 def json_value(value, name: str = "valor"):
@@ -60,16 +60,23 @@ def select_variables(names: list[str], values: list) -> dict:
     return data
 
 
-def write_json(data, path) -> Path:
-    """Grava os dados no ficheiro JSON (UTF-8, indentado). Sem extensão, junta
-    .json. A escrita é atómica: quem lê (a CNC) nunca vê um ficheiro a meio."""
-    if not isinstance(path, str) or not path.strip():
+def write_json(data, folder, name) -> Path:
+    """Grava os dados no ficheiro <Pasta>/<Nome>.json (UTF-8, indentado). O
+    nome sem extensão leva .json. A escrita é atómica: quem lê (a CNC) nunca
+    vê um ficheiro a meio."""
+    if not isinstance(folder, str) or not folder.strip():
+        raise ValueError("write_json: a pasta é um texto (ex.: 'C:/cnc').")
+    if not isinstance(name, (str, int, float)) or isinstance(name, bool) or not str(name).strip():
+        raise ValueError("write_json: o nome do ficheiro é um texto (ex.: 'centroides').")
+    name = str(name).strip()
+    if any(c in name for c in '\\/:*?"<>|'):
         raise ValueError(
-            "write_json: o ficheiro é um texto (ex.: 'C:/cnc/centroides.json')."
+            f"write_json: o nome '{name}' não pode ter \\ / : * ? \" < > | "
+            "(a pasta vai no argumento Pasta)."
         )
-    target = Path(path.strip())
-    if not target.suffix:
-        target = target.with_suffix(".json")
+    target = Path(folder.strip()) / name
+    if target.suffix.lower() != ".json":
+        target = target.with_name(target.name + ".json")
     text = json.dumps(json_value(data, "Dados"), ensure_ascii=False, indent=2)
     try:
         target.parent.mkdir(parents=True, exist_ok=True)

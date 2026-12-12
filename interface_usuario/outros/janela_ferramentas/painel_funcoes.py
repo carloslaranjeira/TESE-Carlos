@@ -223,8 +223,8 @@ class FunctionForm(QWidget):
     def _browse(self, edit: QLineEdit, param: Param):
         """Escolhe um ficheiro para o parâmetro."""
         if self.function is not None and self.function.name == "write_json":
-            path, _ = QFileDialog.getSaveFileName(
-                self, "Ficheiro JSON", edit.text(), "JSON (*.json);;Todos (*)"
+            path = QFileDialog.getExistingDirectory(
+                self, "Pasta do ficheiro JSON", edit.text()
             )
             if path:
                 edit.setText(path)

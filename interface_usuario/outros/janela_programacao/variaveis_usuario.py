@@ -108,7 +108,7 @@ NAME_POSITIONS = {
     "receive_data": {1},
     "send_data": set(),
     "close_socket": set(),
-    # write_json (Dados, Ficheiro): os dois são valores.
+    # write_json (Dados, Pasta, Nome): são todos valores.
     "write_json": set(),
     # grab_image (Image, AcqHandle1): a imagem de saída e a câmara são nomes.
     "grab_image": {0, 1},
@@ -136,6 +136,7 @@ NAME_POSITIONS = {
     # Defeitos 3D: a imagem (ou o mapa de alturas) e as saídas são nomes.
     "read_height_map": {0},
     "train_defects_3d": set(),
+    "train_views_3d": set(),
     "find_defects_3d": {0, 6, 7, 8, 9},
     "dev_display_training_3d": set(),
     "dev_display_defects_3d": set(),
@@ -184,7 +185,7 @@ ARGUMENT_COUNTS = {
         (3,), "get_framegrabber_param (AcqHandle2, 'ExposureTime', Valor)"),
     "write_image": ((4,), "write_image (Image, Formato, Fundo, Ficheiro)"),
     "write_marked_image": ((3,), "write_marked_image (Image, Formato, Ficheiro)"),
-    "write_json": ((2,), WRITE_USAGE),
+    "write_json": ((3,), WRITE_USAGE),
     "detect_centroid": (
         (4, 5),
         "detect_centroid (Image, CentroidRow, CentroidColumn, CentroidArea [, CentroidPhi])",

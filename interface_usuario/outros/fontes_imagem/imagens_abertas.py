@@ -13,6 +13,11 @@ from PySide6.QtWidgets import (
 )
 from pathlib import Path
 
+# Imagem da deteção das arestas dos blobs (canny_steger_edges /
+# roberts_zernike_edges): à parte da do threshold, para a linha de cada uma
+# poder indicar a sua imagem. Sem nada escrito, é a mesma dos blobs.
+BLOB_EDGES_IMAGE = "blobs_arestas"
+
 
 class OpenImagesMixin:
     """Imagens abertas (barra ◀ ▶, Image1..N) e imagem onde trabalha cada ferramenta.
@@ -207,7 +212,7 @@ class OpenImagesMixin:
         """True se a ferramenta com essa chave está ativa."""
         if key == "centroide":
             return self.centroid_panel.is_enabled()
-        if key == "blobs":
+        if key in ("blobs", BLOB_EDGES_IMAGE):
             return self.blob_panel.is_enabled()
         if key == "medicao":
             return self.measurement_panel.any_tool_enabled()

@@ -77,6 +77,7 @@ MIN_GOOD_PARTS = 5
 CANDIDATES = 6               # referências registadas por peça (as mais parecidas)
 BEST_REFERENCES = 3          # K: referências usadas no desvio
 MIN_OVERLAP = 0.5            # fração mínima de pontos com par no ICP
+PART_VOLUME_FRACTION = 0.25  # regiões da peça: volume ≥ esta fração do maior
 TANGENTIAL_LIMIT_VOXELS = 1.0   # ponto «sem referência por baixo»
 MAX_DEVIATION_MM = 10.0      # procura do ponto mais próximo (limita o custo)
 SHAPE_RADIUS_MM = 0.75       # raio das normais finas do canal de forma [HOPPE]
@@ -103,6 +104,10 @@ class Reference:
     normals: np.ndarray          # normal de cada ponto (da nuvem amostrada)
     tree: cKDTree
     fine_normals: np.ndarray | None = None   # normais finas (canal de forma)
+    # Índice linear de cada ponto no mapa e grelha do mapa (forma, dx, dy):
+    # o modelo de vistas (N1) refaz com eles a geometria da peça boa.
+    index: np.ndarray | None = None
+    grid: tuple | None = None
 
 
 @dataclass
@@ -117,6 +122,9 @@ class FreePoseModel:
     best: int = BEST_REFERENCES
     leave_one_out: list[float] = field(default_factory=list)   # RMS de cada boa
     sigma_angle: float = 0.0     # σ robusto do ângulo entre normais finas (graus)
+    # (d, ângulo) de cada ponto de cada peça boa às OUTRAS (validação deixando
+    # uma de fora, já calculada para o σ_boas): o banco do modelo de vistas.
+    good_deviations: list = field(default_factory=list)
 
     kind = "pose_livre"
 
@@ -141,11 +149,16 @@ def part_region(height_map: HeightMap, voxel: float = rl.VOXEL_MM) -> np.ndarray
 
     1. fecho (dilatação + erosão do programa, do tamanho de um voxel), para
        os buracos de amostragem não partirem a peça;
-    2. só a região ligada (``connected_blobs`` do programa) com MAIOR VOLUME
-       acima da base. A base real nem sempre é plana (ex.: espuma deformada)
-       e partes dela sobram acima da margem, às vezes com mais área do que a
-       peça — mas com pouco volume; pontos soltos (lixo, pó, reflexos)
-       também ficam de fora."""
+    2. as regiões ligadas (``connected_blobs`` do programa) com volume
+       acima da base de pelo menos `PART_VOLUME_FRACTION` do da MAIOR. A base
+       real nem sempre é plana (ex.: espuma deformada) e partes dela sobram
+       acima da margem, às vezes com mais área do que a peça — mas com pouco
+       volume; pontos soltos (lixo, pó, reflexos) também ficam de fora. Uma
+       faixa sem pontos (sombra do sensor) pode partir a peça em duas: as
+       duas metades ficam (cable_gland: 22 das 223 boas e 5 das 108 de
+       teste partidas, metades a 72–86 % do volume da maior; restos soltos a
+       5–12 % — o limiar de 25 % separa os dois grupos nas peças boas). Só com
+       a maior região, o defeito da metade deitada fora nunca era visto."""
     valid = height_map.valid
     if not valid.any():
         return valid
@@ -158,17 +171,18 @@ def part_region(height_map: HeightMap, voxel: float = rl.VOXEL_MM) -> np.ndarray
     if not blobs:
         return valid
     positive = np.where(valid, np.maximum(np.nan_to_num(height, nan=0.0), 0.0), 0.0)
-    best, best_volume = None, -1.0
+    volumes = []
     for blob in blobs:
         ox, oy = blob.origin
         h, w = blob.mask.shape
-        volume = float(positive[oy:oy + h, ox:ox + w][blob.mask > 0].sum())
-        if volume > best_volume:
-            best, best_volume = blob, volume
+        volumes.append(float(positive[oy:oy + h, ox:ox + w][blob.mask > 0].sum()))
+    largest = max(volumes)
     region = np.zeros(valid.shape, bool)
-    ox, oy = best.origin
-    h, w = best.mask.shape
-    region[oy:oy + h, ox:ox + w] = best.mask > 0
+    for blob, volume in zip(blobs, volumes):
+        if volume >= PART_VOLUME_FRACTION * largest:
+            ox, oy = blob.origin
+            h, w = blob.mask.shape
+            region[oy:oy + h, ox:ox + w] |= blob.mask > 0
     return region & valid
 
 
@@ -179,14 +193,15 @@ def _part_points(height_map: HeightMap, voxel: float = rl.VOXEL_MM) -> tuple[np.
 
 
 def make_reference(height_map: HeightMap, voxel: float = rl.VOXEL_MM) -> Reference:
-    points, _index = _part_points(height_map, voxel)
+    points, index = _part_points(height_map, voxel)
     if len(points) < 50:
         raise ValueError("Peça sem pontos suficientes (falta separar da base?).")
     cloud = rl.make_cloud(points, voxel)
     _d, nearest = cloud.tree.query(points)
     tree = cKDTree(points)
     return Reference(cloud, points, cloud.normals[nearest], tree,
-                     rl.estimate_normals(points, tree, SHAPE_RADIUS_MM))
+                     rl.estimate_normals(points, tree, SHAPE_RADIUS_MM), index,
+                     (height_map.shape, height_map.dx, height_map.dy))
 
 
 def _candidates(cloud: rl.Cloud, references: list[Reference], count: int,
@@ -250,7 +265,8 @@ def free_pose_deviation(height_map: HeightMap, model: FreePoseModel,
 
     Devolve (d, u_ref, índices dos pontos, melhor registo ou None, normais
     da peça por ponto, u do registo por ponto, ângulo do canal de forma por
-    ponto em graus — NaN se as referências não têm normais finas)."""
+    ponto em graus — NaN se as referências não têm normais finas —, normais
+    finas da peça por ponto ou None)."""
     points, index = _part_points(height_map, model.voxel)
     if len(points) < 50:
         raise ValueError("A peça não tem pontos suficientes depois de separada da base.")
@@ -260,7 +276,7 @@ def free_pose_deviation(height_map: HeightMap, model: FreePoseModel,
     alignments = _best_alignments(cloud, model, exclude)
     if not alignments:
         nan = np.full(len(points), np.nan)
-        return nan, nan, index, None, normals, nan, nan
+        return nan, nan, index, None, normals, nan, nan, None
     pairs = [
         _point_deviation(points, model.references[i], registration.matrix, model.voxel,
                          registration.covariance)
@@ -268,6 +284,7 @@ def free_pose_deviation(height_map: HeightMap, model: FreePoseModel,
     ]
     deviations = np.vstack([p[0] for p in pairs])
     angle = np.full(len(points), np.nan)
+    fine = None
     if all(model.references[i].fine_normals is not None for _r, i in alignments):
         fine = rl.estimate_normals(points, cKDTree(points), SHAPE_RADIUS_MM)
         angles = np.vstack([
@@ -288,7 +305,7 @@ def free_pose_deviation(height_map: HeightMap, model: FreePoseModel,
         count = np.isfinite(deviations).sum(axis=0)
         spread = np.nanstd(deviations, axis=0)
     u_ref = np.where(count >= 2, spread / np.sqrt(np.maximum(count, 1)), model.sigma_good)
-    return d, u_ref, index, alignments[0][0], normals, u_registration, angle
+    return d, u_ref, index, alignments[0][0], normals, u_registration, angle, fine
 
 
 def train_free_pose_model(good_parts: list[HeightMap], sigma_sensor: float,
@@ -306,8 +323,9 @@ def train_free_pose_model(good_parts: list[HeightMap], sigma_sensor: float,
     # σ peça boa ↔ peças boas (deixando a própria de fora).
     residuals, rms, angles = [], [], []
     for number, part in enumerate(good_parts, start=1):
-        d, _u, _i, registration, _n, _ur, angle = free_pose_deviation(part, model,
-                                                                       exclude=number - 1)
+        d, _u, _i, registration, _n, _ur, angle, _f = free_pose_deviation(part, model,
+                                                                           exclude=number - 1)
+        model.good_deviations.append((d.astype(np.float32), angle.astype(np.float32)))
         angles.append(angle[np.isfinite(angle)])
         values = d[np.isfinite(d)]
         if values.size:

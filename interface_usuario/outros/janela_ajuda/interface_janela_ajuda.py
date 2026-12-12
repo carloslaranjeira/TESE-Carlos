@@ -448,7 +448,17 @@ nenhum dos seus pontos se afastar mais de 2 px da corda entre as pontas
 (critério de Ramer); senão é arco. Um <b>canto arredondado</b> entre dois
 lados (retas de 40 px ou mais) que a divisão deixou em «arco + reta curta»
 ou em retas curtas passa a <b>um só arco</b>, ajustado aos pontos do canto
-todo, se ficar mais perto deles do que os troços que substitui. Uma
+todo — com as pontas dos lados onde os pontos já saem da reta (mais de 2σ,
+o mesmo limite do ajuste robusto) — se ficar mais perto deles do que os
+troços que substitui, ou se explicar melhor os pontos pelo AIC geométrico
+de Kanatani (soma dos quadrados das distâncias + 2·σ² por parâmetro: o
+arco tem 3, cada reta 2). Assim um canto curto, com menos de 2 px de
+flecha, também fica arco; fica reta só se os pontos do canto forem mesmo
+retos ou muito ruidosos. Entre duas retas, o arco do canto é o livre ou
+o <b>tangente aos dois lados</b> (centro na bissetriz, só o raio ajustado),
+o de menor AIC; o livre só fica se cortar as duas retas — senão o contorno
+teria um degrau entre a reta e o arco. Um arco muito longo e quase reto
+(flecha abaixo de 2 px) conta como lado. Uma
 <b>falha</b> no contorno (pontos seguidos a mais de 3 px, ex.: um canto
 sem aresta) não entra em nenhuma reta nem arco: as primitivas dos dois
 lados cortam-se nela. As <b>arestas</b> são
@@ -750,11 +760,12 @@ mensagem é o que o programa do PLC espera. Os comandos estão no catálogo
 <p>Escolhem-se as variáveis a enviar e grava-se o ficheiro que o outro
 equipamento lê:</p>
 <pre>select_variables (CentroidRow, CentroidColumn, Dados)
-write_json (Dados, 'C:/cnc/centroides.json')</pre>
+write_json (Dados, 'C:/cnc', 'centroides')</pre>
 <p>O ficheiro fica <code>{"CentroidRow": ..., "CentroidColumn": ...}</code>
 (listas incluídas, se houver várias peças). O último argumento do
 <code>select_variables</code> é a variável de saída. O <code>write_json</code>
-substitui o ficheiro em cada Run (no Run contínuo, em cada ciclo), sem o
+grava <code>centroides.json</code> dentro da pasta <code>C:/cnc</code> (a pasta
+e o nome podem ser variáveis, ex.: <code>Pasta := 'C:/cnc'</code>) e substitui o ficheiro em cada Run (no Run contínuo, em cada ciclo), sem o
 deixar escrito a meio.</p>
 
 <h3>Várias câmaras</h3>
@@ -1188,6 +1199,9 @@ NOTAS: dict[str, list[str]] = {
                          "Já treinado com os mesmos dados → não treina de novo.",
                          "'estatistico' precisa de 5 ou mais peças boas, sempre na mesma posição.",
                          "'pose_livre': peças pousadas numa base, em qualquer rotação."],
+    "train_views_3d": ["Depois de train_defects_3d com 'pose_livre'.",
+                       "Vistas: 1, 3 ou 6. Já treinado com o mesmo modelo → não treina de novo.",
+                       "Sem esta linha, o find_defects_3d não usa o modelo de vistas."],
     "dev_display_training_3d": ["Depois de train_defects_3d; não precisa de imagem.",
                                 "◀ ▶ (ou as setas) mudam de peça boa."],
     "dev_display_defects_3d": ["Depois de find_defects_3d.",

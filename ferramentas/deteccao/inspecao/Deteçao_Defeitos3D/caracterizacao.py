@@ -9,8 +9,9 @@ Grandezas
   da superfície de referência, dA = dx·dy/cos θ.
 * **Desvio máximo** (mm, com sinal): o valor de d de maior |d| na região;
   negativo = material a menos (profundidade), positivo = a mais (altura).
-* **Volume** (mm³): soma de |d|·dx·dy (volume entre a peça e a superfície
-  boa, medido na vertical da grelha); separado em falta e excesso.
+* **Volume** (mm³): soma de |d|·dA, com dA a área real de cada píxel (d é
+  medido ao longo da normal, por isso multiplica a área da superfície e não
+  a da sua projeção na grelha); separado em falta e excesso.
 * **Forma**: comprimento e largura pela análise em componentes principais
   dos centros dos píxeis (mm), orientação, centro (mm).
 
@@ -21,8 +22,8 @@ superfície boa nesse ponto e incerteza do registo, independentes;
 GUM 5.1.2 com coeficientes de sensibilidade 1). No modelo D, u_reg é a do
 PRÓPRIO ponto: covariância da pose do ICP [CENSI] propagada pela derivada
 do desvio, (p × n, n); soma-se a u_reg global da validação, se houver.
-Volume: soma de n parcelas com ruído independente → u_V = dA·σ·√n, mais
-Σ dA·u_reg (o registo é sistemático para toda a região, r = 1, GUM 5.2.2).
+Volume: soma de n parcelas com ruído independente → u_V = √Σ (dA·σ)²
+(= dA·σ·√n com dA e σ iguais), mais Σ dA·u_reg (o registo é sistemático para toda a região, r = 1, GUM 5.2.2).
 Incerteza expandida U = k·u com k = 2 (GUM 6.2, ≈ 95 %).
 
 [GUM] JCGM 100:2008, *Guide to the expression of uncertainty in measurement*.
@@ -130,14 +131,16 @@ def characterize(
                                + registration_uncertainty**2))
 
         areas = pixel_area * deviation.area_factor[rows, cols].astype(np.float64)
-        missing = float(np.sum(np.where(d < 0, -d, 0.0)) * pixel_area)
-        excess = float(np.sum(np.where(d > 0, d, 0.0)) * pixel_area)
+        # Volume com a área real de cada píxel (d é ao longo da normal).
+        missing = float(np.sum(np.where(d < 0, -d, 0.0) * areas))
+        excess = float(np.sum(np.where(d > 0, d, 0.0) * areas))
         n = d.size
-        sigma_mean = float(np.mean(deviation.sigma[rows, cols]))
-        # O erro do registo é o mesmo em toda a região (correlação total):
-        # soma-se linearmente píxel a píxel [GUM 5.2.2, r = 1].
-        u_volume = float(np.hypot(pixel_area * sigma_mean * np.sqrt(n),
-                                  pixel_area * np.sum(np.hypot(u_reg, registration_uncertainty))))
+        sigma = deviation.sigma[rows, cols].astype(np.float64)
+        # Ruído independente píxel a píxel: soma em quadratura. O erro do
+        # registo é o mesmo em toda a região (correlação total): soma-se
+        # linearmente píxel a píxel [GUM 5.2.2, r = 1].
+        u_volume = float(np.hypot(np.sqrt(np.sum((areas * sigma) ** 2)),
+                                  np.sum(areas * np.hypot(u_reg, registration_uncertainty))))
 
         xs, ys = cols * dx, rows * dy
         length, width, angle = _shape(xs, ys, dx, dy)

@@ -1,4 +1,6 @@
 """Connected-component measurement panel."""
+import functools
+
 import cv2
 import numpy as np
 from PySide6.QtWidgets import QCheckBox
@@ -192,6 +194,8 @@ class BlobPanel(AnalysisPanel):
         # ciclo por várias imagens, cada imagem mostra os seus.
         self.script_views: dict[str, list] = {}
         self.script_view: list | None = None
+        # Variáveis icónicas dos blobs por imagem (ver _remember_blob_state).
+        self.script_states: dict[str, dict] = {}
 
     def threshold_image(self) -> np.ndarray | None:
         """Região binarizada (a que alimenta o connection), em BGR."""
@@ -302,6 +306,36 @@ class BlobPanel(AnalysisPanel):
         return self._cache
 
 
+def _shown_blob_state(method):
+    """Corre `method` com as variáveis icónicas dos blobs da imagem mostrada.
+
+    Num ciclo por várias imagens (while ... List[i]) o programa guarda, por
+    imagem, os blobs e as variáveis (ConnectedRegions, SelectedRegions,
+    Contours, FittedContours, ...) da última volta feita nessa imagem; aqui
+    usam-se os da imagem mostrada e no fim repõe-se o estado do programa."""
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        panel = self.blob_panel
+        states = panel.__dict__.get("script_states") or {}
+        state = states.get(self.canvas.shown_image())
+        if state is None:
+            return method(self, *args, **kwargs)
+        saved = (panel.script_all_blobs, panel.script_blobs,
+                 self.__dict__.get("script_iconics"),
+                 self.__dict__.get("script_blob_data"))
+        panel.script_all_blobs = state["all"]
+        panel.script_blobs = state["selected"]
+        # As variáveis criadas depois (fora do ciclo) continuam a aparecer.
+        self.script_iconics = {**(saved[2] or {}), **state["iconics"]}
+        self.script_blob_data = {**(saved[3] or {}), **state["data"]}
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            panel.script_all_blobs, panel.script_blobs = saved[0], saved[1]
+            self.script_iconics, self.script_blob_data = saved[2], saved[3]
+    return wrapper
+
+
 class BlobsMixin:
     """Blobs na janela principal: variáveis icónicas e janelas dos objetos/contornos.
 
@@ -400,6 +434,7 @@ class BlobsMixin:
             )
         return image
 
+    @_shown_blob_state
     def _blob_iconic_variables(self) -> list[IconicVariable]:
         """Regiões/contornos dos blobs e variáveis criadas pelo programa."""
         if not (self.blob_panel.active_blobs or self.blob_panel.script_all_blobs):
@@ -428,6 +463,7 @@ class BlobsMixin:
             )
         return variables
 
+    @_shown_blob_state
     def _blob_control_rows(self, key: str, name: str) -> list[tuple[str, object]]:
         """Variáveis de controlo de uma variável icónica de blobs."""
         if key == "blobs:thr":
@@ -497,6 +533,7 @@ class BlobsMixin:
     def _is_contour_kind(kind: str) -> bool:
         return kind == "contour" or kind.startswith("contour:")
 
+    @_shown_blob_state
     def _blob_object(self, key: str, number: int):
         """Blob nº `number` da variável `key` (ou None)."""
         selection = self._blob_selection(key)
@@ -504,6 +541,7 @@ class BlobsMixin:
             return None
         return selection[0], selection[1][number - 1]
 
+    @_shown_blob_state
     def _blob_object_visible(self, key: str, number: int) -> bool:
         """True se o blob está marcado para ser mostrado na janela."""
         item = self._blob_object(key, number)
@@ -511,6 +549,7 @@ class BlobsMixin:
             self._blob_window_kind(key, item[0]), set()
         )
 
+    @_shown_blob_state
     def _open_blob_window(self, key: str, number: int | None = None):
         """Abre a janela dos objetos ou a dos contornos (separadas). Sem
         número mostra todos; com número alterna esse objeto/contorno."""
@@ -531,6 +570,7 @@ class BlobsMixin:
             self._blob_visible[kind] ^= {item[1]}
         self._show_blob_window(kind)
 
+    @_shown_blob_state
     def _show_blob_window(self, kind: str):
         """Abre a janela dos blobs (regiões, contornos ou ligados)."""
         if self.frame is None:
@@ -543,6 +583,7 @@ class BlobsMixin:
             window._wired = True
         self._refresh_blob_window(kind)
 
+    @_shown_blob_state
     def _refresh_blob_window(self, kind: str | None = None):
         """Atualiza a janela dos blobs (escolhas e imagem)."""
         for current in (kind,) if kind else self._blob_window_kinds():
@@ -571,6 +612,7 @@ class BlobsMixin:
         self._blob_visible[kind] = window.checked()
         window.set_image(*self._blob_display_image(kind))
 
+    @_shown_blob_state
     def _blob_display_image(self, kind: str) -> tuple[np.ndarray | None, list]:
         """Só objetos ou só contornos escolhidos, sobre fundo preto: (imagem,
         contornos para a janela desenhar com as coordenadas subpíxel)."""
@@ -586,6 +628,7 @@ class BlobsMixin:
         )
         return image, vectors
 
+    @_shown_blob_state
     def _blob_final_image(self) -> np.ndarray | None:
         """Imagem com os blobs numerados e marcados (resultado do bloco)."""
         if self.frame is None:
@@ -601,6 +644,7 @@ class BlobsMixin:
                 color=(255, 50, 50)))
         return render_overlays(self.frame, overlays)
 
+    @_shown_blob_state
     def _open_blob_step(self, key: str):
         """Janelas do bloco dos blobs: o resultado final (Run) ou o threshold."""
         if not self.blob_panel.active_blobs:

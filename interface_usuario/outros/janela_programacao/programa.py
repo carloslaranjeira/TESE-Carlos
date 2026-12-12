@@ -65,6 +65,7 @@ from ferramentas.medicoes.caliper.caliper_programa import (
     CALIPER_NAME_POSITIONS,
     caliper_operation,
 )
+from interface_usuario.outros.fontes_imagem.imagens_abertas import BLOB_EDGES_IMAGE
 from interface_usuario.deteccao.inspecao.interface_defeitos3d import (
     DEFECTS3D_OPERATORS, defects3d_line_updates, defects3d_operation,
     defects3d_program_lines, defects3d_ready,
@@ -3671,6 +3672,15 @@ def _rebind_tool_image(window, key: str | None, code: str) -> str | None:
             f"A imagem Image{number} não existe (há {_open_variables(window)})."
         )
     tool = "medicao" if key.startswith("medicao") else key
+    if key == "blobs":
+        if call.group(1) in _BLOB_DETECTORS:
+            # A linha da deteção das arestas: só ela muda de imagem.
+            tool = BLOB_EDGES_IMAGE
+        elif BLOB_EDGES_IMAGE not in window._tool_images:
+            # O threshold muda de imagem; a deteção das arestas fica na que
+            # tinha (só muda se for a linha dela a indicar outra).
+            window._tool_images[BLOB_EDGES_IMAGE] = window._tool_images.get(
+                "blobs", window.shown_source_name)
     window._tool_images[tool] = source.name
     return tool
 
@@ -4214,6 +4224,29 @@ def _remember_blob_view(window, source: str | None, blobs: list):
         owner = window.canvas.shown_image()
     if owner is not None:
         panel.__dict__.setdefault("script_views", {})[owner] = list(blobs)
+
+
+def _remember_blob_state(window):
+    """Variáveis icónicas dos blobs (ConnectedRegions, SelectedRegions,
+    Contours, FittedContours, ...) da imagem do threshold: num ciclo por
+    várias imagens, cada imagem mostrada fica com as suas (não só as da
+    última volta)."""
+    panel = window.blob_panel
+    source = window.__dict__.get("script_blob_source")
+    if not (panel.script_all_blobs or panel.script_blobs):
+        return
+    try:
+        owner = _roi_image_owner(window, source) if source else window.canvas.shown_image()
+    except ValueError:
+        owner = window.canvas.shown_image()
+    if owner is None:
+        return
+    panel.__dict__.setdefault("script_states", {})[owner] = {
+        "all": list(panel.script_all_blobs),
+        "selected": list(panel.script_blobs),
+        "iconics": dict(window.__dict__.get("script_iconics") or {}),
+        "data": dict(window.__dict__.get("script_blob_data") or {}),
+    }
 
 
 def _iconic_operation(window, name: str, values: list):
@@ -6734,7 +6767,9 @@ def iter_user_script(window, lines: list[tuple[int, str]], continuous: bool = Fa
             clear["panels"] = True
         # Área e perímetro dos blobs: Canny-Steger + mínimos quadrados.
         if _blob_chain_call(window, name, values):
-            return _blob_chain_operation(window, name, values)
+            result = _blob_chain_operation(window, name, values)
+            _remember_blob_state(window)
+            return result
         # Operações auxiliares geradas pelo programa que, no caminho do
         # painel, são absorvidas pelo pipeline (não há nada a fazer em código).
         if name == "edges_to_contours":
@@ -6761,7 +6796,7 @@ def iter_user_script(window, lines: list[tuple[int, str]], continuous: bool = Fa
         if name == "write_marked_image":
             return _write_marked_image_operation(window, values)
         if name == "write_json":
-            write_json(values[0], values[1])
+            write_json(*values)
             return {}
         if name in GEOMETRY_COMMANDS or name in CALIPER_COMMANDS:
             before = {id(o) for o in window.__dict__.get("script_geometry_overlays") or []}
@@ -6834,6 +6869,8 @@ def iter_user_script(window, lines: list[tuple[int, str]], continuous: bool = Fa
             name == "threshold" and not _is_region_threshold(values)
         ):
             result = _iconic_operation(window, name, values)
+            if name != "dev_display":
+                _remember_blob_state(window)
             if name == "dev_display" and values:
                 # A janela abre (ou atualiza) quando o Run chega à linha.
                 window.display_at_line(str(values[0]))
@@ -7617,11 +7654,32 @@ def _centroid():
     return build
 
 
+def _blob_edges_image(window, cur: str) -> str:
+    """Imagem da linha da deteção das arestas dos blobs, depois dos filtros
+    dessa imagem. Fica fixa desde que o bloco é gerado (a do threshold
+    nesse momento) e só muda se a linha da deteção indicar outra (ver
+    _rebind_tool_image): mudar a imagem do threshold não a altera."""
+    if not window.multi_image():
+        return cur
+    names = window.sources.names()
+    bound = window._tool_images.get(BLOB_EDGES_IMAGE)
+    if bound not in names:
+        bound = window._tool_images.get("blobs")
+        if bound not in names:
+            return cur
+        window._tool_images[BLOB_EDGES_IMAGE] = bound
+    variable = window.image_variable(bound)
+    if variable == window.tool_image("blobs"):
+        return cur
+    return (window.__dict__.get("_program_filtered") or {}).get(variable, variable)
+
+
 def _blobs(window):
     """Código da contagem de blobs da aba."""
     panel = window.blob_panel
 
     def build(cur):
+        edges = _blob_edges_image(window, cur)
         threshold = window.bin_panel.analysis_threshold()
         light = panel.cmb_fg.currentIndex() == 0
         max_area = (
@@ -7635,14 +7693,14 @@ def _blobs(window):
         if method == "roberts_zernike":
             detection = [
                 "* Arestas dos blobs: Roberts-Zernike (como nas Medições)",
-                f"roberts_zernike_edges ({cur}, SelectedRegions, BlobEdges, "
+                f"roberts_zernike_edges ({edges}, SelectedRegions, BlobEdges, "
                 f"{_n(panel.spin_roberts_threshold.value())}, "
                 f"{_n(panel.spin_delta.value())})",
             ]
         else:
             detection = [
                 "* Arestas dos blobs: Canny-Steger (como nas Medições)",
-                f"canny_steger_edges ({cur}, SelectedRegions, BlobEdges)",
+                f"canny_steger_edges ({edges}, SelectedRegions, BlobEdges)",
             ]
         # Ajuste de segmentos de reta (union_collinear_contours_xld): a mesma
         # linha da página «Medição» das Medições; com a opção, a área e o
@@ -8403,6 +8461,7 @@ def build_program(window, selected: str | None = None) -> list[ProgramLine]:
     # ROI ou, nas ferramentas sem ROI, a fixada quando foi ativada.
     chains: dict[str, str] = {}      # imagem -> última variável da cadeia
     filtered: dict[str, str] = {}    # imagem -> variável depois dos filtros
+    window.__dict__["_program_filtered"] = filtered     # _blob_edges_image
     for token, key, enabled, build in expanded:
         owner, preview = owners.get(token, (None, True))
         if not multi or key in ("roi", "treino", "caliper", "geometria", "tolerancias") \
